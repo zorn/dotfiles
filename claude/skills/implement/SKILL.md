@@ -51,13 +51,23 @@ Run the project's typecheck and the test file under change as you go; run the fu
 
 Run `diff-review` against `main`. Reviewing here rather than after pushing is the whole point of the ordering — the diff is still cheap to change.
 
+Before you apply anything from either review, note the branch's `HEAD` SHA as the **review point**. Commit each review's fixes before the next review runs. Then the fixes form a commit range that the re-review below can target.
+
 Apply what it recommends. Findings arrive as a numbered decision list, and that skill's contract governs how the user's reply is read.
 
-Once those findings are settled, invoke the `code-review` skill yourself at the `high` level, or at the level the user names. It hunts correctness bugs, which `diff-review` targets only for races between users. Running it here means its fixes land before Copilot and the reviewer see the diff. When the change is large or risky, suggest that the user run `/code-review ultra`. Apply its findings the same way as `diff-review`'s.
+Once those changes are applied, run `code-review` yourself through the Skill tool. It hunts correctness bugs, which `diff-review` targets only for races between two people, or a person and a background job. Running it here means its fixes land before Copilot and the reviewer see the diff. It runs after the `diff-review` changes so that it reviews the code that will ship, those changes included.
+
+Always pass `high` as the effort level. Never pass `max` or `ultra` unless the user asks: those levels start many reviewer subagents and cost the most. Leave out `--fix` and `--comment`. Present its findings as a decision list, and apply them the same way as `diff-review`'s.
+
+Then re-review the fixes in a fresh subagent. First scan `git diff <review point>..HEAD` for a write path, as `diff-review` step 7 defines one, because the scan decides the subagent's tasks. Start the subagent with the Agent tool, and have it run `code-review` through the Skill tool with `high <review point>..HEAD` as its target and return the findings unchanged. The range holds only the commits that fixed findings from both reviews. The subagent matters because it has never seen the conversation that wrote those fixes, so it does not share that conversation's framing. A `code-review` called from this session may run inside it. Code written to fix a review finding gets less scrutiny than the original change, and [ADR 0009](https://github.com/zorn/dotfiles/blob/main/docs/adr/0009-re-review-the-fix-commits.md) records the evidence and why this beats a second whole-branch review. Settle its findings the same way as before.
+
+When the scan finds a write path, give the same subagent a second task: apply `diff-review`'s Multi-user axis to the range. It reads `~/.claude/skills/diff-review/reference/multi-user-baseline.md` and the Multi-user brief in step 8 of `~/.claude/skills/diff-review/SKILL.md`. It follows that brief with `git diff <review point>..HEAD` as the diff and `git log <review point>..HEAD --oneline` as the commit list. It does not invoke the `diff-review` skill, which would run all six axes. It returns those findings unchanged under their own heading. Present them as `diff-review` step 9 does, including its rule for keeping a race, and settle them like the others. Each later re-review repeats the scan on its own range. A fix often adds a lock or a guard to one path, and races enter there after the pre-PR review has run.
+
+If the re-review led to new fixes, re-review again, from the previous re-review's `HEAD` to the new `HEAD`. Stop after two re-reviews. If the second one still finds something, apply what is settled and tell the user that the cap was reached, because fixes that keep producing findings need a person's look. Skip the re-review entirely when neither review led to a change, since the range is empty.
+
+Move to step 5 only after the last review's findings are settled. If the skill cannot run, say so and stop. Do not proceed as though the pass happened when it did not. Nothing is pushed before this point, so no reviewer and no Copilot pass sees code that these reviews have not.
 
 Then list the pages the change touches, so the user can check them by hand without asking. Give each one as a full URL on this worktree's dev server port, with the role to sign in as and what to look for. When the change shows on no page, say so in one line.
-
-Move to step 5 only after the `code-review` findings are settled, or the user says to skip the pass, and the page list is given.
 
 ## 5. Push and open the PR
 
