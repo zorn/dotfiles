@@ -1,7 +1,7 @@
 ---
 name: retro
 description: Conduct a retrospective on a coding session — find where the agent struggled and propose changes to its environment so the next run goes better.
-argument-hint: "[session id or path] [number of past sessions to scan]"
+argument-hint: "[session id, path, branch, or agent name] [number of past sessions to scan]"
 license: MIT
 disable-model-invocation: true
 metadata:
@@ -18,19 +18,23 @@ The user has asked for a **retrospective**. You are proposing improvements to th
 
 ### 1. Read the session
 
-The **primary session** is the current one, unless the user names another. Session logs live in `~/.claude/projects/<slug>/<session-id>.jsonl`, where `<slug>` is the project's absolute path with every character that is not a letter or digit replaced by `-`.
+The **primary session** is the current one, unless the user names another by its id or path, a branch, or a `/dispatch` agent name. To find a named session, read [reference/sessions.md](reference/sessions.md).
+
+When the user names no session, check whether the current one is a dispatcher's. `/retro` usually runs from the primary checkout, and a dispatcher's log holds launches, status, and removals, not the implementation. When most of its prompts are `/dispatch` calls, tell the user that the current session is a dispatcher's. Take the branches from its `wt herdr` and `wt herdr-resume` calls, resolve each one to its newest session as [reference/sessions.md](reference/sessions.md) says, and list them. Ask which one to take as the primary session. When it has no such calls, say so and ask for a branch instead.
 
 Find the moments the agent struggled: it hunted a long time for a file or fact, made a mistake a tool could have caught, slipped a mistake past review, made an expensive tool call for little return, lacked information it had no way to reach, or was corrected by the user.
 
-The step is done when every struggle is listed with the moment it happened.
+The step is done when the primary session is the current one, or the one the user named or picked, and every struggle in it is listed with the moment it happened.
 
 ### 2. Scan recent sessions for repeats
 
-Dispatch one sub-agent to read the **five most recent other sessions of the same repo**. A number in the arguments overrides the count. Each worktree gets its own `~/.claude/projects/<slug>/` directory, so the repo's sessions are spread across several. Give the sub-agent the repo's `git rev-parse --git-common-dir`, and have it keep a session only when `git -C <cwd> rev-parse --git-common-dir` matches, where `<cwd>` is the `cwd` field the session's log records. A worktree removed after merging fails that check, and those are most of the past sessions. Keep those sessions by path: a `cwd` under the repo's own directory (Claude's `.claude/worktrees/`), or under `~/.herdr/worktrees/<repo directory name>/`. The sub-agent reads the raw logs so you do not — they are large, and only the patterns matter here.
+Start one sub-agent to read the **five most recent sessions of the same repo**, other than the primary session and the current one. A number in the arguments overrides the count. Give it the IDs of both sessions to skip, where the current one is `${CLAUDE_SESSION_ID}`. Give it the absolute path of [reference/sessions.md](reference/sessions.md), and have it find the repo's sessions as that file says. The sub-agent reads the raw logs so you do not — they are large, and only the patterns matter here.
 
 Give it the list of struggles from step 1, and the brief: "For each struggle, report the sessions where the same struggle recurs, citing the session id and what happened in one line. Then report any other struggle that recurs in two or more of these sessions. Report only struggles that recur."
 
 Past sessions add weight. A struggle seen in several sessions is a pattern, whether or not the primary session shows it, and a pattern raises its severity.
+
+The step is done when the sub-agent's report is back and each recurrence is attached to its struggle.
 
 ### 3. Find candidates
 
@@ -53,7 +57,7 @@ A fix lives in one of two places, and the candidate names which:
 - **Repo** — the project the session worked in: its `AGENTS.md`, `CODING_STANDARDS.md`, docs, linter config, or CI.
 - **Global** — the dotfiles repo that `~/.claude/` links into, found by resolving any symlink in `~/.claude/skills/`: a skill, the global `CLAUDE.md`, hooks, or settings. Name the source path in dotfiles, not the `~/.claude/` path.
 
-Memory is the exception: it lives in `~/.claude/projects/<slug>/memory/`, and its fix is usually to delete the memory once a repo or global fix makes it redundant.
+Memory is the exception: it lives in `~/.claude/projects/<slug>/memory/`, where `<slug>` is the slug of `<repo path>` as [reference/sessions.md](reference/sessions.md) defines them, and its fix is usually to delete the memory once a repo or global fix makes it redundant.
 
 ### 5. Present the candidates
 
