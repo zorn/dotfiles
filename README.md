@@ -24,6 +24,8 @@ The instructions every Claude Code session loads no matter which project it's in
 
 My Claude Code `settings.json`, `keybindings.json`, and status line script. The settings file holds an `autoMode` block that describes private work repos. That block lives in an untracked `~/.claude/settings.private.json`, and `bin/link` merges the two into the live file. [ADR 0005](docs/adr/0005-built-claude-settings.md) explains why.
 
+`cleanupPeriodDays` keeps session transcripts for a year, not the default 30 days, so `/retro` can still read the session that built a pull request when the same kind of bug comes back months later. It also keeps checkpoints, plans, debug logs, and leftover subagent worktrees for a year.
+
 ### worktrunk config — `worktrunk/`
 
 The global config for [worktrunk](https://worktrunk.dev) (`wt`), the tool I create and remove git worktrees with. It lets parallel coding agents each run a Phoenix app with its own port and databases. Its hooks ready each new worktree and tear it down again, and a `wt herdr` alias opens a new worktree in [Herdr](https://herdr.dev). [`worktrunk/README.md`](worktrunk/README.md) is the runbook: setting up a machine, the create, work, and remove flow, and how to opt a Phoenix app in.
