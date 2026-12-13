@@ -2,7 +2,7 @@
 
 Phoenix LiveView–first. The concern *names* — stale read, lost update, unhandled conflict — transfer off Phoenix even where the specific *fix* does not.
 
-Read every write path in the diff as if two people act on the same resource at once, one in each browser tab, each holding the struct their page loaded. The items fall into three groups. The server group applies to context functions that write. The UI group applies to every LiveView and controller that calls them, whether the diff changes it or not. The test group applies to both.
+Read every write path in the diff as if two people act on the same resource at once, one in each browser tab, each holding the struct their page loaded. The second actor can also be a background job that runs while a person saves a change. The items fall into three groups. The server group applies to context functions and background jobs that write. The UI group applies to every LiveView and controller that calls those context functions or queues those jobs, whether the diff changes it or not. The test group applies to both.
 
 ## Server: the stored row decides
 
@@ -10,6 +10,8 @@ Read every write path in the diff as if two people act on the same resource at o
 - Repeatable one-shot transition — a transition meant to happen once (close, publish, approve) runs again from a second tab and overwrites the first timestamp. → `UPDATE … WHERE <column> IS NULL` through `update_all`, and return an error when no row matched.
 - Read-modify-write without a lock — a value is read, changed in Elixir, and written back, so a concurrent writer's change is lost. → `lock: "FOR UPDATE"`, or an atomic `update_all`.
 - Unguarded concurrent edits — two people can edit the same resource, with no `lock_version` and no stated choice of last-write-wins. → `Ecto.Changeset.optimistic_lock/3`, or a comment that records last-write-wins as deliberate.
+- Job acts on a stale read — a background job reads a row early in its run, a person saves a change to the row while the job runs, and the job then cancels, sends, or writes based on the old value. → re-read the row at the point the job decides, or have the person's save queue another run for after the current one finishes.
+- Duplicate-job guard drops a person's save — a uniqueness rule on jobs discards a new job that conflicts with a job already running, so a save made during the run never gets a run of its own. → leave running jobs out of the uniqueness check, or schedule a follow-up job when the new job conflicts.
 
 ## UI: the losing tab recovers
 
