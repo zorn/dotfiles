@@ -4,6 +4,7 @@
     "pr": "",
     "sessionUrl": false
   },
+  "cleanupPeriodDays": 365,
   "enabledPlugins": {
     "cc-plugin-you-should-know@builtin": true,
     "frontend-design@claude-plugins-official": true,
@@ -13,7 +14,7 @@
   "model": "opus[1m]",
   "modelSettings": {
     "claude-opus-5-5": {
-      "effortLevel": "medium"
+      "effortLevel": "high"
     }
   },
   "hooks": {
