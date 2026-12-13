@@ -18,12 +18,12 @@ GitHub numbers issues and pull requests from one sequence, so a bare number is o
 
 ## Rules for every mode
 
-- **Read `herdr --skill` before your first `herdr` command.** Herdr maintains it, and it covers agent readiness, `blocked` states, and timeouts.
+- **Read `herdr --skill` before the first `herdr` command you run yourself that changes state,** such as `herdr agent start` or `herdr workspace close`. Commands that `wt` runs for you, as in `wt herdr` and `wt remove`, do not count. Herdr maintains it. It covers agent readiness, `blocked` states, and timeouts, and it warns against adding `--group` just to get past `workspace_group_close_required`. `herdr agent list`, `scripts/preflight.sh`, and `scripts/worktree-status.sh` only read Herdr state, so Status never needs it.
 - **Stay in the primary checkout.** Run every command from it, and never `cd` your shell into a worktree ([herdrdev/herdr#4293](https://github.com/herdrdev/herdr/issues/4293)). The global Worktrees rule says how to detect a linked worktree. If you are in one, stop and say so.
 - **Follow the runbook.** [`worktrunk/README.md`](https://github.com/zorn/dotfiles/blob/main/worktrunk/README.md) covers `wt herdr`, `wt herdr-resume`, `wt remove`, and what to do when a removal stops.
-- **Ask Herdr about agents.** Run `herdr agent list` before you say anything about an agent. It gives each agent's `cwd` and `agent_status`. Your memory of what you started is not evidence of what is running.
+- **Read agents from Herdr, not memory.** Your memory of what you started is not evidence of what is running. [`scripts/worktree-status.sh`](scripts/worktree-status.sh) calls `herdr agent list` itself. Its `agents` field gives each worktree's agents with their status. Reading that field counts as asking Herdr. Do not also run a bare `herdr agent list`: it repeats the script's call and lists the agents in every Herdr workspace, including other repos and your own pane. Launch's live-agent-name check runs inside `scripts/preflight.sh`, because no worktree exists yet for the status script to report on. Run `herdr agent list` yourself only to find an agent the script's output does not show, such as one whose workspace outlived its removed worktree.
 - **Refresh before you report a remote branch.** Run `git fetch --prune` before you say whether a branch exists on GitHub. `gh` reads pull requests from GitHub directly.
-- **Remove one worktree at a time, with its agent idle.** Release and Clean both remove this way. Just before each removal, check `herdr agent list`, and skip the worktree unless every agent in it is `idle` or `done`: removal closes the workspace and kills the agent, along with any question it is waiting on. Herdr reports `unknown` when it cannot tell, and that does not prove the agent has finished. Run `wt remove --foreground`, so its result is known before you go on. When it refuses, follow its message. If a Herdr workspace stays open after a removal, close it with `herdr workspace close <id>`.
+- **Remove one worktree at a time, with its agent idle.** Release and Clean both remove this way. Just before each removal, run `scripts/worktree-status.sh <branch>`, and skip the worktree unless every agent in its row's `agents` is `idle` or `done`: removal kills the agent or deletes its directory, along with any question it is waiting on. Herdr reports `unknown` when it cannot tell, and that does not prove the agent has finished. Run `wt remove --foreground`, so its result is known before you go on. When it refuses, follow its message. If a Herdr workspace stays open after a removal, close it with `herdr workspace close <id>`.
 
 ## Launch
 
@@ -38,12 +38,12 @@ GitHub numbers issues and pull requests from one sequence, so a bare number is o
    Show one row per issue with its number, title, agent name, and branch. Mark a row "skip" when its issue is closed, or when it is already dispatched. It is already dispatched when any of these exists:
 
    - **The planned branch, or any local branch or worktree with the issue's prefix:** `git branch --list 'zorn/issue-<NNN>-*'`, `git worktree list`.
-   - **A live agent with the same name:** `herdr agent list`.
+   - **A live agent with the same name:** `scripts/preflight.sh` reads it from Herdr.
    - **An open pull request of yours on a branch with the issue's prefix:** `gh pr list --state open --author @me --json number,headRefName`. Keep `--author @me`, so another person's pull request on a same-named branch is never resumed. One exception: when no worktree exists for that pull request's branch and no live agent has the row's agent name, the issue is **released**, not dispatched. A local branch may still exist, because a plain `wt remove` keeps an unmerged branch. When that branch has commits origin lacks, mark the row "skip" and name the branch. Otherwise mark its row "resume", not "skip", and use the pull request's branch. When the repo has per-worktree databases, say on the row that the resumed worktree gets new ones, so dev data from before the release is gone.
 
    For a row that is neither skipped nor resumed, check that the planned branch name is unused on GitHub too: `git ls-remote --heads origin <branch>` and `gh pr list --head <branch> --state all`. An issue whose earlier pull request closed or merged gets the same slug again. Reusing it would branch from `main` beside the old remote branch, and `/implement` would find the old pull request and stop. When the name is taken, pick a different slug, for example by adding a word from the issue's title.
 
-   [`scripts/preflight.sh`](scripts/preflight.sh) `<branch> <issue number>` runs every check in this step except the issue's state and the collisions between rows below, and prints a JSON verdict: `clear`, `skip`, `resume`, or `rename`, with its reason and the branch to launch. Run it once per issue row. The rules here say what each verdict means.
+   [`scripts/preflight.sh`](scripts/preflight.sh) `<branch> <issue number>` runs every check in this step except the issue's state and the collisions between rows below, and prints a JSON verdict: `clear`, `skip`, `resume`, or `rename`, with its reason and the branch to launch. Run it once per issue row, in place of running these lookups yourself. The rules here say what each verdict means.
 
    For a PR row, run `scripts/preflight.sh --pr <number or URL>` instead. Its row uses the pull request's branch and the agent name `pr-<number>`. Its verdict is one of three:
 
@@ -51,7 +51,7 @@ GitHub numbers issues and pull requests from one sequence, so a bare number is o
    - **`skip`:** its worktree already exists here, its local branch has commits origin lacks, or its agent is live.
    - **`pr`:** launch it. Say on the row whether `mine` is true, because the agent's prompt depends on it.
 
-   To get `/implement`'s review feedback loop on your own pull request, name its issue rather than the pull request.
+   When the verdict is `pr` and `issue` is not null, the pull request is yours and its branch carries the `zorn/issue-<NNN>-` prefix. Replace the PR row with a row for that issue, and plan it as this step plans any issue: read it with `gh issue view`, then run `scripts/preflight.sh <PR branch> <issue>`. A released pull request reads as `resume`, so its agent runs `/implement <issue>`, which finds the open pull request and goes straight to the review feedback. Say on the row which pull request it came from. Do not ask whether to launch it as a PR row instead: work you own that got feedback belongs in `/implement`'s review feedback loop. When `issue` is null on a pull request of yours, launch a PR row as usual.
 
    The user may edit an issue row's slug in the table, but not its `zorn/issue-<NNN>-` prefix. A "resume" row or a PR row keeps its pull request's branch. `/implement` keeps the branch its worktree was made with, so the name chosen here is final.
 
@@ -76,7 +76,7 @@ GitHub numbers issues and pull requests from one sequence, so a bare number is o
 
    When `mine` is false, add "Do not commit or push." to the prompt. The branch belongs to someone else.
 
-Launch is done when `herdr agent list` shows one agent per launched row, each with its `cwd` in its own worktree. Report the Status table.
+Run `scripts/worktree-status.sh` once. Launch is done when, for each launched row, the script's output holds a worktree on its branch whose `agents` field names its agent. The script lists an agent under a worktree only when the agent runs in that worktree's Herdr workspace or its `cwd` is inside the worktree. Report the full Status table from the same output. One call then both verifies the launch and builds the report.
 
 ## Status
 
@@ -86,7 +86,7 @@ Build the table once for each request, and do not poll. Run [`scripts/worktree-s
 | --- | --- |
 | Label | `label` |
 | Branch | `branch` |
-| Agent | `agents`, named with their status; the agent name identifies the issue or pull request; "none" when empty |
+| Agent | `agents`, named with their status; the agent name identifies the issue or pull request; "unnamed" for an agent with no name, such as a pane the user opened; "none" when empty |
 | Pull request | `pr`, or "none" |
 | Checks | `checks`, the counts by bucket, or "unavailable" when the lookup failed |
 | Releasable | `releasable` |
@@ -103,7 +103,7 @@ Release removes a worktree whose work is safe on GitHub, so the user can move on
 
    - **A pull request holds its work:** a pull request for its branch, in any state, has a `headRefOid` that equals the worktree's `HEAD` or descends from it. That proves GitHub has every commit, even when a later push moved the pull request on.
    - **Its tree is clean:** `git -C <path> status --porcelain` prints nothing.
-   - **Its agent is idle:** every agent in `herdr agent list` with its `cwd` in the worktree is `idle` or `done`.
+   - **Its agent is idle:** every agent in the row's `agents` is `idle` or `done`. Herdr reports `unknown` when it cannot tell, often on a fresh pane, so `unknown` and any other status count as not idle.
 
    `scripts/worktree-status.sh <branch>` applies all three, and its `releasable` field is `yes` or the first reason that fails. Leave any worktree that fails a check, and report the reason. Never push, commit, or stash to make one pass, and never pass `-f`. Those choices are the user's.
 

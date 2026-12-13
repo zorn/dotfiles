@@ -31,7 +31,11 @@
 #
 # With --pr, the row is a PR row: a pull request, not an issue. Its verdict
 # is "pr", "skip", or "refuse". The output adds number, agent (pr-<number>),
-# title, author, and mine, which is true when the gh user is the author:
+# title, author, mine, which is true when the gh user is the author, and
+# issue. issue is null unless the PR is mine and its branch has the
+# zorn/issue-<NNN>- prefix; then it is that issue's number. Dispatch launches
+# such a PR as its issue, so review feedback goes through /implement.
+# The verdicts:
 #   refuse  the PR belongs to another repo, is not open, or comes from a fork
 #   skip    its worktree exists here, its local branch has commits origin
 #           lacks, or its agent is already live
@@ -115,7 +119,10 @@ if [ -n "$pr_ref" ]; then
       reason: (if $reason == "" then null else $reason end),
       branch: $pr.headRefName, number: $pr.number, agent: $agent,
       mine: ($pr.author.login == $me), title: $pr.title, author: $pr.author.login,
-      fast_forward: $ff}'
+      fast_forward: $ff,
+      issue: (if $pr.author.login == $me
+              then ($pr.headRefName | capture("^zorn/issue-(?<n>[0-9]+)-") | .n | tonumber) // null
+              else null end)}'
   exit 0
 fi
 

@@ -134,6 +134,24 @@ echo "{\"result\":{\"agents\":[{\"name\":\"issue-1\",\"agent_status\":\"blocked\
 check "a blocked agent inside the worktree stops release" "agent is not idle" "$(status '.[0].releasable')"
 echo "{\"result\":{\"agents\":[{\"name\":\"issue-2\",\"agent_status\":\"working\",\"cwd\":\"${wt_path}b\"}]}}" >"$fake/agents.json"
 check "an agent in a sibling path does not count" "yes" "$(status '.[0].releasable')"
+# Removal kills every pane in the workspace, wherever its cwd points.
+echo '{"result":{"agents":[{"name":"issue-5","agent_status":"working","cwd":"/elsewhere","workspace_id":"w7"}]}}' >"$fake/agents.json"
+check "an agent in the worktree's workspace stops release" "agent is not idle" "$(status '.[0].releasable')"
+echo '{"result":{"agents":[{"name":null,"agent_status":"idle","cwd":null,"workspace_id":"w7"}]}}' >"$fake/agents.json"
+check "an agent with no cwd in the worktree's workspace is listed" "null idle" \
+  "$(status '.[0].agents[0] | "\(.name) \(.status)"')"
+echo '{"result":{"agents":[{"name":"issue-7","agent_status":"working","cwd":"/elsewhere","workspace_id":"w9"}]}}' >"$fake/agents.json"
+check "an agent in another workspace with its cwd elsewhere does not count" "yes" "$(status '.[0].releasable')"
+# A removal that fails to close its workspace leaves a second one at the same
+# path after a re-create. The pre-remove hook closes both.
+echo "{\"result\":{\"workspaces\":[{\"label\":\"feature a\",\"workspace_id\":\"w7\",\"worktree\":{\"checkout_path\":\"$wt_path\"}},{\"label\":\"feature a\",\"workspace_id\":\"w8\",\"worktree\":{\"checkout_path\":\"$wt_path\"}}]}}" >"$fake/workspaces.json"
+echo '{"result":{"agents":[{"name":"issue-9","agent_status":"working","cwd":"/elsewhere","workspace_id":"w8"}]}}' >"$fake/agents.json"
+check "an agent in a second workspace at the path stops release" "agent is not idle" "$(status '.[0].releasable')"
+check "the row reports the first workspace at the path" "w7" "$(status '.[0].workspace_id')"
+echo "{\"result\":{\"workspaces\":[{\"label\":\"feature a\",\"workspace_id\":\"w7\",\"worktree\":{\"checkout_path\":\"$wt_path\"}}]}}" >"$fake/workspaces.json"
+# Removal deletes the directory under an agent in another workspace too.
+echo "{\"result\":{\"agents\":[{\"name\":\"issue-6\",\"agent_status\":\"working\",\"cwd\":\"$wt_path\",\"workspace_id\":\"w9\"}]}}" >"$fake/agents.json"
+check "an agent in another workspace with its cwd here stops release" "agent is not idle" "$(status '.[0].releasable')"
 echo '{"result":{"agents":[]}}' >"$fake/agents.json"
 
 echo '[{"number":3,"state":"MERGED","headRefOid":"0000000"}]' >"$fake/prs-feature-a.json"
@@ -181,6 +199,24 @@ git -C "$primary" worktree add -q -b gone "$gone"
 rm -rf "$gone"
 check "a missing worktree directory is reported" "worktree directory missing" \
   "$(status '.[] | select(.branch == "gone") | .releasable')"
+echo "{\"result\":{\"agents\":[{\"name\":\"issue-4\",\"agent_status\":\"working\",\"cwd\":\"$gone\"}]}}" >"$fake/agents.json"
+check "a missing worktree directory still lists its agents" "working" \
+  "$(status '.[] | select(.branch == "gone") | .agents[0].status')"
+# The gone row has no workspace, so it has no id and claims no agent by one.
+echo '{"result":{"agents":[{"name":"issue-8","agent_status":"working","cwd":"/elsewhere","workspace_id":null}]}}' >"$fake/agents.json"
+check "a worktree with no workspace has no workspace id" "null" \
+  "$(status '.[] | select(.branch == "gone") | .workspace_id')"
+check "a worktree with no workspace does not claim an agent with none" "[]" \
+  "$(status '.[] | select(.branch == "gone") | .agents | tostring')"
+# A workspace with no id must not match an agent with no id either.
+cp "$fake/workspaces.json" "$fake/workspaces.bak"
+jq --arg g "$gone" '.result.workspaces += [{label: "gone", worktree: {checkout_path: $g}}]' \
+  "$fake/workspaces.bak" >"$fake/workspaces.json"
+echo '{"result":{"agents":[{"name":"issue-8","agent_status":"working","cwd":"/elsewhere","workspace_id":null}]}}' >"$fake/agents.json"
+check "a workspace with no id does not claim an agent with none" "[]" \
+  "$(status '.[] | select(.branch == "gone") | .agents | tostring')"
+mv "$fake/workspaces.bak" "$fake/workspaces.json"
+echo '{"result":{"agents":[]}}' >"$fake/agents.json"
 check "a missing worktree directory leaves the other rows" "feature-a" \
   "$(status '.[] | select(.branch == "feature-a") | .branch')"
 git -C "$primary" worktree prune
@@ -303,6 +339,14 @@ check "my open PR launches on its branch" "pr released-x pr-12 true" "$(prefligh
 
 pr_view 13 released-y teammate OPEN false https://github.com/acme/app/pull/13
 check "a teammate's PR launches as not mine" "pr false" "$(preflight_pr 13 '"\(.verdict) \(.mine)"')"
+pr_view 12 released-x me OPEN false https://github.com/acme/app/pull/12
+check "my PR on a plain branch names no issue" "null" "$(preflight_pr 12 .issue)"
+
+# My PR on an issue branch launches as that issue, through /implement.
+pr_view 20 zorn/issue-31-fix me OPEN false https://github.com/acme/app/pull/20
+check "my PR on an issue branch names its issue" "31" "$(preflight_pr 20 .issue)"
+pr_view 21 zorn/issue-31-fix teammate OPEN false https://github.com/acme/app/pull/21
+check "a teammate's PR on an issue branch names no issue" "null" "$(preflight_pr 21 .issue)"
 
 pr_view 14 feature-a me OPEN false https://github.com/acme/app/pull/14
 check "a PR whose branch has a worktree is skipped" "skip" "$(preflight_pr 14 .verdict)"

@@ -15,7 +15,8 @@
 #   branch      the worktree's branch
 #   path        the worktree's path
 #   head        the worktree's HEAD commit
-#   agents      [{name, status}] for every Herdr agent whose cwd is inside it
+#   agents      [{name, status}] for every Herdr agent in its Herdr workspace
+#               or with a cwd inside it. name is null for an unnamed agent.
 #   pr          {number, state, holds_head} or null. The open PR, else one
 #               that holds HEAD: its head is HEAD or a descendant of it. A
 #               merged PR that does not hold HEAD belongs to an earlier branch
@@ -49,26 +50,37 @@ while IFS=$'\t' read -r path branch; do
   [ -n "$path" ] || continue
   [ -z "$only" ] || [ "$branch" = "$only" ] || continue
 
-  workspace_id="$(jq --arg p "$path" '[.result.workspaces[] | select(.worktree.checkout_path == $p) | .workspace_id][0]' <<<"$workspaces_json")"
+  # A removal that failed to close its workspace can leave a second one at this
+  # path. The pre-remove hook closes every one, so match agents in each. The
+  # row reports the first.
+  workspaces="$(jq --arg p "$path" '[.result.workspaces[] | select(.worktree.checkout_path == $p)]' <<<"$workspaces_json")"
+  label="$(jq '.[0].label // null' <<<"$workspaces")"
+  workspace_id="$(jq '.[0].workspace_id // null' <<<"$workspaces")"
+  workspace_ids="$(jq '[.[].workspace_id // empty]' <<<"$workspaces")"
 
-  # A directory deleted without `git worktree prune` is still listed. Report it
-  # rather than letting git fail the whole table.
+  # Removal closes the workspace and kills every pane in it, wherever the pane's
+  # cwd points. It also deletes the directory under an agent in another
+  # workspace. Match the cwd on a path boundary, so /repo.feature-a does not
+  # claim /repo.feature-ab's agent. startswith fails on Herdr's null cwd. The
+  # id list holds no null, so an agent with a null workspace_id never matches.
+  agents="$(jq --arg p "$path" --argjson ids "$workspace_ids" '[.result.agents[]
+      | select((.workspace_id as $w | any($ids[]; . == $w))
+          or ((.cwd // "") as $c | $c == $p or ($c | startswith($p + "/"))))
+      | {name, status: .agent_status}]' <<<"$agents_json")"
+
+  # git still lists a directory deleted without `git worktree prune`. git -C
+  # fails on it, and under set -e the script would print no rows at all. Its
+  # Herdr workspace can outlive it, so the row still lists its agents.
   if [ ! -d "$path" ]; then
-    out="$(jq --argjson ws "$workspace_id" --arg branch "$branch" --arg path "$path" \
-      '. + [{label: null, workspace_id: $ws, branch: $branch, path: $path, head: null, agents: [],
+    out="$(jq --argjson label "$label" --argjson ws "$workspace_id" --arg branch "$branch" --arg path "$path" \
+      --argjson agents "$agents" \
+      '. + [{label: $label, workspace_id: $ws, branch: $branch, path: $path, head: null, agents: $agents,
              pr: null, checks: null, dirty: null, releasable: "worktree directory missing"}]' <<<"$out")"
     continue
   fi
 
   head="$(git -C "$path" rev-parse HEAD)"
   dirty="$(git -C "$path" status --porcelain | wc -l | tr -d ' ')"
-
-  label="$(jq --arg p "$path" '[.result.workspaces[] | select(.worktree.checkout_path == $p) | .label][0]' <<<"$workspaces_json")"
-
-  # Match on a path boundary, so /repo.feature-a does not claim /repo.feature-ab's agent.
-  agents="$(jq --arg p "$path" '[.result.agents[]
-      | select((.cwd // "") as $c | $c == $p or ($c | startswith($p + "/")))
-      | {name, status: .agent_status}]' <<<"$agents_json")"
 
   # Ancestry, not equality: a teammate can push to a PR under review and leave
   # the worktree behind. Fetch a missing head from refs/pull/<n>/head, because
