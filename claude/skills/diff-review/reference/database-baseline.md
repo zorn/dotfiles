@@ -44,7 +44,7 @@ Always applies, even when the migration-safety deferral above skips that concern
 The default fix for all of them is a staged removal across three deploys, four for a rename. It adapts the "Removing a column" and "Renaming a column" recipes in [Safe Ecto Migrations](https://fly.io/phoenix-files/migration-recipes/), which cover columns, not values:
 
 0. For a rename only, add the new value and its label in a deploy of their own, so every node can load the new value before any node writes it.
-1. Stop new writes. Reject a new assignment of the value on every write path: changesets, `insert_all` and `update_all`, raw SQL, and seeds. Take it out of pickers. Keep it in the allowed list with its label, so a row that already holds it still loads and saves.
+1. Stop new writes. Reject a new assignment of the value on every write path: changesets, `insert_all` and `update_all`, raw SQL, and seeds. Take it out of pickers as a new choice, but keep it as the selected option on a record that already holds it, so an unrelated save does not silently change the field. Keep it in the allowed list with its label, so a row that already holds it still loads and saves.
 2. Migrate the stored rows.
 3. Remove the value from the allowed list. Keep its label wherever audit history stores the value.
 
