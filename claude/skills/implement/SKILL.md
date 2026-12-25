@@ -17,7 +17,7 @@ Take a piece of work from an issue to a pull request with its review threads ans
 
 ## 1. Read the work
 
-The argument is an issue number, or a path to a spec or ticket. For an issue, read the body **and every comment** — `gh issue view <n> --comments`. Decisions get made in comment threads, and a body-only read misses them.
+The argument is an issue number, or a path to a spec or ticket. For an issue, read the body with `gh issue view <n>`, **and every comment** with `gh issue view <n> --comments`. Run both: outside a terminal, `--comments` prints the comments without the body. Decisions get made in comment threads, and a body-only read misses them.
 
 If the work is not settled enough to build, stop and say so. `/grill` settles it; `/to-tickets` splits it when it is settled but too big for one branch. Neither is something to push through.
 

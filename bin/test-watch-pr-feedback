@@ -28,11 +28,31 @@ mkdir -p "$scratch/bin"
 # and a <file>.fail marker makes that endpoint fail.
 # `api user` reports the signed-in login as "me", or fails when a user.fail
 # marker exists.
+# `pr checks` also fails as gh does: a checks.none marker makes it say "no
+# checks reported", and checks.json.fail makes it fail another way. A push-at
+# file holding N makes it report no checks from call N on, as after a push.
+# `pr view` reports the head commit, which changes at call N of a new-head-at
+# file, and fails when a head.fail marker exists.
 cat >"$scratch/bin/gh" <<'FAKE'
 #!/usr/bin/env bash
 set -euo pipefail
 case "$1 $2" in
-  'pr checks') cat "$FAKE_DIR/checks.json" ;;
+  'pr checks')
+    calls=$(($(cat "$FAKE_DIR/calls" 2>/dev/null || echo 0) + 1))
+    echo "$calls" >"$FAKE_DIR/calls"
+    [ ! -e "$FAKE_DIR/checks.json.fail" ] || { echo 'HTTP 502' >&2; exit 1; }
+    if [ -e "$FAKE_DIR/checks.none" ] ||
+      { [ -e "$FAKE_DIR/push-at" ] && [ "$calls" -ge "$(cat "$FAKE_DIR/push-at")" ]; }; then
+      echo "no checks reported on the 'x' branch" >&2
+      exit 1
+    fi
+    cat "$FAKE_DIR/checks.json"
+    ;;
+  'pr view')
+    [ ! -e "$FAKE_DIR/head.fail" ] || { echo 'HTTP 502' >&2; exit 1; }
+    at="$(cat "$FAKE_DIR/new-head-at" 2>/dev/null || echo 999999)"
+    if [ "$(cat "$FAKE_DIR/calls")" -ge "$at" ]; then echo sha2; else echo sha1; fi
+    ;;
   'api user')
     [ ! -e "$FAKE_DIR/user.fail" ] || { echo 'HTTP 403' >&2; exit 1; }
     echo '{"login":"me"}' | jq -r "${4:-.}"
@@ -51,7 +71,14 @@ case "$1 $2" in
   *) printf 'unexpected gh call: %s\n' "$*" >&2; exit 1 ;;
 esac
 FAKE
-chmod +x "$scratch/bin/gh"
+# date: the real one, unless the case has a clock-step file. Then time moves
+# that many seconds per poll, so a case can cross a window without waiting.
+cat >"$scratch/bin/date" <<'FAKE'
+#!/usr/bin/env bash
+[ -e "$FAKE_DIR/clock-step" ] || exec /bin/date "$@"
+echo $((1000000 + $(cat "$FAKE_DIR/calls" 2>/dev/null || echo 0) * $(cat "$FAKE_DIR/clock-step")))
+FAKE
+chmod +x "$scratch/bin/gh" "$scratch/bin/date"
 export PATH="$scratch/bin:$PATH"
 
 failed=0
@@ -157,6 +184,49 @@ expect_still_watching 'the reviews fetch fails' '(feedback fetch failed) · chec
 new_case no-review
 run_watch 5 WATCH_REVIEW_WAIT=0
 expect_settled 'checks pass and no review comes' 'WATCH SETTLED — checks: 1 pass; no review arrived in '
+
+# A repo without CI has no checks to wait for. gh reports that as an error,
+# which must not read as a failed fetch, or the watch never ends.
+new_case no-checks
+touch "$case_dir/checks.none"
+run_watch 5 WATCH_REVIEW_WAIT=0
+expect_settled 'the PR has no checks' 'WATCH SETTLED — checks: none reported; no review arrived in '
+
+# Inside the fast window, no checks may only mean CI has not registered yet.
+new_case no-checks-inside-window
+touch "$case_dir/checks.none"
+run_watch 2 WATCH_REVIEW_WAIT=0 WATCH_FAST_WINDOW=3600
+expect_still_watching 'the PR has no checks inside the fast window' 'checks: none reported'
+
+new_case checks-fetch-failing
+touch "$case_dir/checks.json.fail"
+run_watch 2 WATCH_REVIEW_WAIT=0
+expect_still_watching 'the checks fetch fails' 'checks: unavailable (fetch failed)'
+
+# A push leaves the new head with no checks until its CI registers. Polls 1
+# to 3 see a check at 0, 60, and 120 seconds, and the list is empty from poll
+# 4, at 180. CI gets a full 180-second window from there, so the watch
+# settles at 6 minutes, not at 3 or 4.
+new_case push-clears-checks
+echo 60 >"$case_dir/clock-step"
+echo 4 >"$case_dir/push-at"
+run_watch 5 WATCH_REVIEW_WAIT=0 WATCH_FAST_WINDOW=180
+expect_settled 'a push restarts the wait for CI' 'checks: none on the new head, though an earlier one had checks; no review arrived in 06:00'
+
+# The first head had no checks, and a push at 120 seconds brings another head
+# with none yet. The window restarts there and ends at 5 minutes. Timed from
+# the first empty poll instead, the watch would end at 3.
+new_case push-onto-empty-list
+touch "$case_dir/checks.none"
+echo 60 >"$case_dir/clock-step"
+echo 3 >"$case_dir/new-head-at"
+run_watch 5 WATCH_REVIEW_WAIT=0 WATCH_FAST_WINDOW=180
+expect_settled 'a push onto an empty list restarts the wait' 'checks: none reported; no review arrived in 05:00'
+
+new_case head-lookup-failing
+touch "$case_dir/checks.none" "$case_dir/head.fail"
+run_watch 2 WATCH_REVIEW_WAIT=0
+expect_still_watching 'the head lookup fails' 'checks: unavailable (fetch failed)'
 
 # A review with an empty summary body is still a review, so the watch must
 # settle on it without waiting out the no-review fallback.
