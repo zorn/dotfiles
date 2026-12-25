@@ -24,8 +24,8 @@ highlights.
 
 `git ls-files '*mix.lock'` lists the lock files. Each is a separate project, and
 one run of this skill updates one project in its own PR. When there is more than
-one, ask the user which to update, and run every step from that project's
-directory. An umbrella with a single root lock is one project.
+one, ask the user which to update, run every step from that project's
+directory, and put its name in the branch and the PR title. An umbrella with a single root lock is one project.
 
 Confirm `git status` is clean. If there are uncommitted changes, stop and ask
 the user how to proceed — don't fold unrelated work into a dependency PR.

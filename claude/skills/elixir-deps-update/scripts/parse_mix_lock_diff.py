@@ -192,7 +192,13 @@ def main():
         if len(unparsed) > 5:
             print(f"  ... and {len(unparsed) - 5} more", file=sys.stderr)
 
-    if not changes and not unparsed and hunks:
+    if not hunks:
+        print(
+            "warning: the input holds no mix.lock diff - run git diff from the "
+            "project's own directory.",
+            file=sys.stderr,
+        )
+    elif not changes and not unparsed:
         print("note: no mix.lock version changes found in the diff.", file=sys.stderr)
 
     print(json.dumps(changes, indent=2))
