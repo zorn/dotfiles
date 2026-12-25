@@ -67,6 +67,8 @@ CODE_SPAN_RE = re.compile(r"`+[^`]*`+")
 # or a variable. The lookbehind skips the tail of a longer path and the target
 # of a Markdown link.
 SCRIPT_PATH_RE = re.compile(r"(?<![\w/~.}-])(?<!\]\()(?:\./)?(scripts/[^\s`\"';|&()<>]+)")
+# A code span that may wrap onto the next line, but not past a blank one.
+WRAPPED_SPAN_RE = re.compile(r"`+(?:[^`\n]|\n(?![ \t]*(?:\n|$)))*`+")
 INLINE_LINK_RE = re.compile(r"\[[^\]]*\]\(\s*<?([^>)\s]+)>?(?:\s+[^)]*)?\)")
 REF_LINK_RE = re.compile(r"^[ \t]*\[[^\]]+\]:[ \t]*<?([^>\s]+)>?", re.M)
 SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
@@ -389,13 +391,22 @@ def check_script_paths(skill_dir: Path, fail) -> None:
     """
     for markdown in sorted(skill_dir.rglob("*.md")):
         where = markdown.relative_to(skill_dir)
-        text = markdown.read_text(encoding="utf-8")
-        prose = strip_code(text, keep_spans=True).splitlines()
+        lines = markdown.read_text(encoding="utf-8").splitlines()
+        prose = strip_code("\n".join(lines), keep_spans=True)
         # strip_code blanks a fenced line, so a line it emptied is all code.
-        for number, (line, kept) in enumerate(zip(text.splitlines(), prose), start=1):
-            code = " ".join(CODE_SPAN_RE.findall(kept)) if kept.strip() else line
-            for match in SCRIPT_PATH_RE.finditer(code):
+        code = [
+            (number, line)
+            for number, (line, kept) in enumerate(zip(lines, prose.split("\n")), start=1)
+            if not kept.strip()
+        ]
+        code += [
+            (prose.count("\n", 0, span.start()) + 1, span.group(0))
+            for span in WRAPPED_SPAN_RE.finditer(prose)
+        ]
+        for start, text in sorted(code):
+            for match in SCRIPT_PATH_RE.finditer(text):
                 if (skill_dir / match.group(1)).is_file():
+                    number = start + text.count("\n", 0, match.start())
                     fail(
                         f"{where}:{number} names `{match.group(1)}` by relative path, which "
                         "resolves only from the skill's directory — write "
@@ -628,6 +639,14 @@ CASES = [
             "scripts/a.py": "",
         },
         [":8 names `scripts/a.py`"],
+    ),
+    (
+        "wrapped-script",
+        {
+            "SKILL.md": "---\nname: wrapped-script\ndescription: A thing.\n---\n\nPipe it through `python3\nscripts/a.py` to parse it.\n",
+            "scripts/a.py": "",
+        },
+        [":7 names `scripts/a.py`"],
     ),
     (
         "absolute-script",
