@@ -31,9 +31,9 @@
 #                        list fetched successfully with nothing pending, no
 #                        new item for WATCH_SETTLE_POLLS polls, and
 #                        WATCH_FAST_WINDOW elapsed, counted from the first
-#                        empty list when the PR has no checks. It also needs a review
-#                        summary or an inline comment from another account to
-#                        arrive during this run. Without one, it settles once
+#                        empty list when the PR has no checks. It also needs
+#                        a review summary or an inline comment from another
+#                        account to arrive during this run. Without one, it settles once
 #                        WATCH_REVIEW_WAIT elapses and reports "no review
 #                        arrived". Off by default, because there is no signal
 #                        that says "no more feedback is coming" and guessing
