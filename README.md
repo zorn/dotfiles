@@ -70,7 +70,7 @@ defaults import com.googlecode.iterm2 ~/ProjectRepos/dotfiles/iterm2/com.googlec
 
 ### zsh startup files — `zsh/`
 
-I work in fish, but zsh is still my login shell, and GUI apps like Zed build their environment by starting a zsh login shell. `zprofile` puts Homebrew on that PATH and `zshenv` puts cargo there. Without them, those apps can't find either.
+I work in fish, but zsh is still my login shell, and GUI apps like Zed build their environment by starting a zsh login shell. `zprofile` puts Homebrew on that PATH and `zshenv` puts cargo there. Without them, those apps can't find either. Claude Code runs its shell commands in zsh too, but it writes bash, so `zshenv` makes those commands split unquoted variables and pass unmatched globs through, as bash does.
 
 ## Setup
 

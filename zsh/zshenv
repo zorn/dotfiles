@@ -16,6 +16,18 @@ claude() {
 # fails with "=== not found". Nobody here uses `=cmd` on purpose.
 unsetopt EQUALS
 
+# Claude Code writes bash, and two zsh defaults make its commands fail. An
+# unquoted `$FILES` stays one word instead of splitting. A glob that matches
+# nothing, such as `exec=[$X]`, fails instead of passing through as literal
+# text. Unlike EQUALS, both options change what correct zsh code does, and
+# this file loads in every zsh, so the check limits them. Claude Code sets
+# CLAUDECODE in every process it starts, and its Bash tool runs `zsh -c`.
+# A zsh script file has no ZSH_EXECUTION_STRING, so it keeps zsh rules.
+if [ -n "${CLAUDECODE:-}" ] && [ -n "${ZSH_EXECUTION_STRING:-}" ]; then
+  setopt SH_WORD_SPLIT
+  unsetopt NOMATCH
+fi
+
 # Each project's Docker Postgres accepts the default dev login. Set it here so
 # an agent's psql reaches a database without a password prompt. Each container
 # listens on its own port, so psql still needs -p.
