@@ -31,6 +31,8 @@ mkdir -p "$scratch/bin"
 # `pr checks` also fails as gh does: a checks.none marker makes it say "no
 # checks reported", and checks.json.fail makes it fail another way. A push-at
 # file holding N makes it report no checks from call N on, as after a push.
+# `pr view` reports the head commit, which changes at call N of a new-head-at
+# file, and fails when a head.fail marker exists.
 cat >"$scratch/bin/gh" <<'FAKE'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -45,6 +47,11 @@ case "$1 $2" in
       exit 1
     fi
     cat "$FAKE_DIR/checks.json"
+    ;;
+  'pr view')
+    [ ! -e "$FAKE_DIR/head.fail" ] || { echo 'HTTP 502' >&2; exit 1; }
+    at="$(cat "$FAKE_DIR/new-head-at" 2>/dev/null || echo 999999)"
+    if [ "$(cat "$FAKE_DIR/calls")" -ge "$at" ]; then echo sha2; else echo sha1; fi
     ;;
   'api user')
     [ ! -e "$FAKE_DIR/user.fail" ] || { echo 'HTTP 403' >&2; exit 1; }
@@ -204,7 +211,22 @@ new_case push-clears-checks
 echo 60 >"$case_dir/clock-step"
 echo 4 >"$case_dir/push-at"
 run_watch 5 WATCH_REVIEW_WAIT=0 WATCH_FAST_WINDOW=180
-expect_settled 'a push restarts the wait for CI' 'checks: none reported; no review arrived in 06:00'
+expect_settled 'a push restarts the wait for CI' 'checks: none on the new head, though an earlier one had checks; no review arrived in 06:00'
+
+# The first head had no checks, and a push at 120 seconds brings another head
+# with none yet. The window restarts there and ends at 5 minutes. Timed from
+# the first empty poll instead, the watch would end at 3.
+new_case push-onto-empty-list
+touch "$case_dir/checks.none"
+echo 60 >"$case_dir/clock-step"
+echo 3 >"$case_dir/new-head-at"
+run_watch 5 WATCH_REVIEW_WAIT=0 WATCH_FAST_WINDOW=180
+expect_settled 'a push onto an empty list restarts the wait' 'checks: none reported; no review arrived in 05:00'
+
+new_case head-lookup-failing
+touch "$case_dir/checks.none" "$case_dir/head.fail"
+run_watch 2 WATCH_REVIEW_WAIT=0
+expect_still_watching 'the head lookup fails' 'checks: unavailable (fetch failed)'
 
 # A review with an empty summary body is still a review, so the watch must
 # settle on it without waiting out the no-review fallback.
