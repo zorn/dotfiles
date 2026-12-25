@@ -36,7 +36,8 @@
 # zorn/issue-<NNN>- prefix; then it is that issue's number. Dispatch launches
 # such a PR as its issue, so review feedback goes through /implement.
 # The verdicts:
-#   refuse  the PR belongs to another repo, is not open, or comes from a fork
+#   refuse  the PR belongs to another repo, is not open, comes from a
+#           fork, or has a branch name unsafe to type into a shell
 #   skip    its worktree exists here, its local branch has commits origin
 #           lacks, or its agent is already live
 #   pr      none of the above; launch it on the PR's branch
@@ -101,6 +102,10 @@ if [ -n "$pr_ref" ]; then
   # wt herdr-resume builds from origin/<branch>, and origin has no fork branch.
   elif [ "$(jq -r .isCrossRepository <<<"$pr")" = true ]; then
     verdict=refuse reason="PR #$number comes from a fork, so origin has no $head_ref"
+  # Dispatch types the branch into shell commands, and git allows quotes, $,
+  # and backticks in a branch name, so take only plain ones.
+  elif [[ ! "$head_ref" =~ ^[A-Za-z0-9._/@+-]+$ ]]; then
+    verdict=refuse reason="PR #$number has a branch name that is unsafe to type into a shell"
   elif has_worktree "$head_ref"; then
     verdict=skip reason="a worktree for $head_ref already exists"
   elif [ "$(leftover "$head_ref")" = ahead ]; then

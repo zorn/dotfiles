@@ -48,7 +48,7 @@ GitHub numbers issues and pull requests from one sequence, so a bare number is o
 
    For a PR row, run `~/.claude/skills/dispatch/scripts/preflight.sh --pr <number or URL>` instead. Its row uses the pull request's branch and the agent name `pr-<number>`. Its verdict is one of three:
 
-   - **`refuse`:** the pull request belongs to another repo, is not open, or comes from a fork. Stop, name it, and launch none of the batch.
+   - **`refuse`:** the pull request belongs to another repo, is not open, comes from a fork, or has a branch name with characters the shell could run. Stop, name it, and launch none of the batch.
    - **`skip`:** its worktree already exists here, its local branch has commits origin lacks, or its agent is live.
    - **`pr`:** launch it. Say on the row whether `mine` is true, because the agent's prompt depends on it.
 
@@ -58,7 +58,7 @@ GitHub numbers issues and pull requests from one sequence, so a bare number is o
 
    Preflight sees one row at a time, so it cannot see two rows that collide. After every row has its verdict, and again after any edit, mark a row "skip" when its branch or agent name repeats an earlier launchable row's. A pull request given by number and by URL, or an issue beside its own released pull request, both produce such a pair. Wait for "go" before you create anything, then launch only the rows not marked "skip".
 
-4. **Create each worktree.** Single-quote the branch in every command, because a pull request's branch name can hold characters the shell would run. Run `wt herdr <branch>`. For a "resume" row or a PR row, run `wt herdr-resume <branch>` instead. `wt herdr` passes `--create`, which ignores the remote branch and starts a new one from `main` without the pull request's commits. When preflight reported `fast_forward: true`, first run `git fetch origin <branch>:<branch>`, so `wt herdr-resume` builds on the pull request's commits rather than a stale local branch. Either command's last line is JSON. Read the new pane's ID from `.result.root_pane.pane_id`. If `wt` asks to approve the repo's hooks, stop, and have the user run one `wt herdr` by hand to approve them.
+4. **Create each worktree.** Run `wt herdr <branch>`. For a "resume" row or a PR row, run `wt herdr-resume <branch>` instead. `wt herdr` passes `--create`, which ignores the remote branch and starts a new one from `main` without the pull request's commits. When preflight reported `fast_forward: true`, first run `git fetch origin <branch>:<branch>`, so `wt herdr-resume` builds on the pull request's commits rather than a stale local branch. Either command's last line is JSON. Read the new pane's ID from `.result.root_pane.pane_id`. If `wt` asks to approve the repo's hooks, stop, and have the user run one `wt herdr` by hand to approve them.
 
 5. **Start each agent** under its agent name:
 
