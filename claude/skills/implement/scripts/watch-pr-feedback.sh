@@ -30,7 +30,8 @@
 #   WATCH_SETTLE         set to 1 to exit once the PR has gone quiet: the check
 #                        list fetched successfully with nothing pending, no
 #                        new item for WATCH_SETTLE_POLLS polls, and
-#                        WATCH_FAST_WINDOW elapsed. It also needs a review
+#                        WATCH_FAST_WINDOW elapsed, counted from the first
+#                        empty list when the PR has no checks. It also needs a review
 #                        summary or an inline comment from another account to
 #                        arrive during this run. Without one, it settles once
 #                        WATCH_REVIEW_WAIT elapses and reports "no review
@@ -66,7 +67,8 @@ STATE="${TMPDIR:-/tmp}/pr-feedback-seen-$(printf '%s' "$REPO" | tr '/' '-')-$PR.
 touch "$STATE"
 
 ITEMS="$(mktemp)"
-trap 'rm -f "$ITEMS"' EXIT
+CHECKS_ERR="$(mktemp)"
+trap 'rm -f "$ITEMS" "$CHECKS_ERR"' EXIT
 
 truncate_line() { cut -c1-400; }
 
@@ -102,6 +104,10 @@ quiet_polls=0
 # Reviews that arrived during this run. The state file outlives a run, so its
 # totals would let a re-armed watch settle on the review it already reported.
 reviews_arrived=0
+# When the current run of empty check lists began, or '' while the list has
+# checks. The settle floor for an empty list runs from here, so a push that
+# clears the list gives CI a full window to register.
+empty_since=''
 
 status "watching $REPO#$PR — state file $STATE"
 end_status_line
@@ -112,7 +118,8 @@ fi
 
 while true; do
   polls=$((polls + 1))
-  elapsed=$(($(date +%s) - started))
+  now=$(date +%s)
+  elapsed=$((now - started))
 
   # Fetched once and used for both the failure events and the status rollup,
   # so a poll costs one call here rather than two.
@@ -122,7 +129,13 @@ while true; do
   # output to a perfectly good array and hand jq two documents — quietly
   # breaking the rollup in the exact case this runs in most. Validity is judged
   # by parsing the result instead, which does not depend on those exit codes.
-  checks_json=$(gh pr checks "$PR" --repo "$REPO" --json name,bucket,link 2>/dev/null)
+  #
+  # A PR with no checks is the one exception. gh says "no checks reported" on
+  # stderr, prints no JSON, and exits 1. Read as a failed fetch, that would
+  # keep a watch on a repo without CI from ever settling, so it becomes an
+  # empty array.
+  checks_json=$(gh pr checks "$PR" --repo "$REPO" --json name,bucket,link 2>"$CHECKS_ERR")
+  if grep -q 'no checks reported' "$CHECKS_ERR"; then checks_json='[]'; fi
   if printf '%s' "$checks_json" | jq -e 'type == "array"' >/dev/null 2>&1; then
     checks_ok=1
   else
@@ -183,9 +196,24 @@ while true; do
     quiet_polls=0
   fi
 
+  # A failed fetch changes neither the list nor the floor. It blocks the
+  # settle through checks_ok instead.
+  if [ "$checks_ok" -eq 1 ]; then
+    if [ "$(printf '%s' "$checks_json" | jq length)" -gt 0 ]; then
+      empty_since=''
+    elif [ -z "$empty_since" ]; then
+      empty_since=$now
+    fi
+  fi
+  if [ -n "$empty_since" ]; then
+    floor_elapsed=$((now - empty_since))
+  else
+    floor_elapsed=$elapsed
+  fi
+
   pending=$(printf '%s' "$checks_json" | jq -r '[.[] | select(.bucket == "pending")] | length' 2>/dev/null || printf '0')
   rollup=$(printf '%s' "$checks_json" | jq -r '[group_by(.bucket)[] | "\(length) \(.[0].bucket)"] | join(", ")' 2>/dev/null)
-  [ -z "$rollup" ] && rollup='no checks yet'
+  [ -z "$rollup" ] && rollup='none reported'
   # An unreachable API reads as "unknown", never as "nothing failed".
   [ "$checks_ok" -eq 0 ] && rollup='unavailable (fetch failed)'
 
@@ -202,12 +230,15 @@ while true; do
   #
   # `checks_ok` gates this so a transient network, auth, or rate-limit failure
   # cannot read as "no checks pending" and end the watch on a PR whose CI is
-  # still running. The elapsed floor is the same caution one step earlier: it
-  # keeps the watch alive through the window where CI has not registered a
-  # check yet, which is otherwise indistinguishable from a repo that has none.
+  # still running. Until CI registers its first check, gh says "no checks
+  # reported", exactly as it does on a repo without CI, so only the elapsed
+  # floor tells the two apart. A push resets the head commit to no checks, so
+  # for an empty list the floor runs from the first poll that saw it empty.
+  # CI that takes longer than WATCH_FAST_WINDOW to register can still be
+  # missed. Waiting longer would slow every watch on a repo without CI.
   if [ "$SETTLE" != '0' ] &&
     [ "$checks_ok" -eq 1 ] &&
-    [ "$elapsed" -ge "$FAST_WINDOW" ] &&
+    [ "$floor_elapsed" -ge "$FAST_WINDOW" ] &&
     [ "${pending:-1}" -eq 0 ] &&
     [ "$quiet_polls" -ge "$SETTLE_POLLS" ]; then
     if [ "$reviews_arrived" -gt 0 ]; then
