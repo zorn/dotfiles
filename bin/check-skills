@@ -67,8 +67,14 @@ CODE_SPAN_RE = re.compile(r"`+[^`]*`+")
 # or a variable. The lookbehind skips the tail of a longer path and the target
 # of a Markdown link.
 SCRIPT_PATH_RE = re.compile(r"(?<![\w/~.}-])(?<!\]\()(?:\./)?(scripts/[^\s`\"';|&()<>]+)")
-# A code span that may wrap onto the next line, but not past a blank one.
-WRAPPED_SPAN_RE = re.compile(r"`+(?:[^`\n]|\n(?![ \t]*(?:\n|$)))*`+")
+# A code span that may wrap onto the next line. It closes on a backtick run as
+# long as its opener. It cannot cross a blank line or the start of a list item,
+# heading, or table row, so one stray backtick cannot flip the lines after it.
+WRAPPED_SPAN_RE = re.compile(
+    r"(?<!`)(`+)(?!`)"
+    r"(?:[^\n]|\n(?![ \t>]*(?:\n|$|(?:[-*+]|\d+[.)]|#{1,6})[ \t]|\|)))*?"
+    r"(?<!`)\1(?!`)"
+)
 INLINE_LINK_RE = re.compile(r"\[[^\]]*\]\(\s*<?([^>)\s]+)>?(?:\s+[^)]*)?\)")
 REF_LINK_RE = re.compile(r"^[ \t]*\[[^\]]+\]:[ \t]*<?([^>\s]+)>?", re.M)
 SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
@@ -647,6 +653,30 @@ CASES = [
             "scripts/a.py": "",
         },
         [":7 names `scripts/a.py`"],
+    ),
+    (
+        "double-tick-span",
+        {
+            "SKILL.md": "---\nname: double-tick-span\ndescription: A thing.\n---\n\nWrap it in `` ` `` marks, then\nrun `scripts/a.sh`.\n",
+            "scripts/a.sh": "",
+        },
+        [":7 names `scripts/a.sh`"],
+    ),
+    (
+        "stray-tick",
+        {
+            "SKILL.md": "---\nname: stray-tick\ndescription: A thing.\n---\n\n- Type a ` first.\n- Run `scripts/a.sh`.\n",
+            "scripts/a.sh": "",
+        },
+        [":7 names `scripts/a.sh`"],
+    ),
+    (
+        "stray-tick-prose",
+        {
+            "SKILL.md": "---\nname: stray-tick-prose\ndescription: A thing.\n---\n\n- Type a ` first.\n- See scripts/a.sh and `x`.\n",
+            "scripts/a.sh": "",
+        },
+        [],
     ),
     (
         "absolute-script",
