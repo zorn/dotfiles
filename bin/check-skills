@@ -23,7 +23,9 @@ the value is the escape hatch for anything this parser will not take.
 Beyond the spec it checks what breaks skills in this repo specifically:
 relative links that do not resolve, links that leave the skill directory (each
 skill is symlinked into ~/.claude/skills on its own, so `../` lands nowhere),
-Python under scripts/ that does not compile, and British spellings in skill
+Python under scripts/ that does not compile, bundled scripts named by a
+relative path (it resolves only from the skill's directory, so a script that
+reads the current repo would read this one), and British spellings in skill
 prose — the repo writes US English, and copy ported from upstream arrives
 British, which review only catches one word at a time.
 
@@ -61,6 +63,18 @@ FENCE_RE = re.compile(r"^[ \t]*(`{3,}(?=[^`]*$)|~{3,})(.*)$")
 # Any run of blockquote prefixes.
 QUOTE_RE = re.compile(r"^(?:[ \t]*>[ \t]?)*")
 CODE_SPAN_RE = re.compile(r"`+[^`]*`+")
+# A relative script path anywhere in code, such as after an interpreter, a pipe,
+# or a variable. The lookbehind skips the tail of a longer path and the target
+# of a Markdown link.
+SCRIPT_PATH_RE = re.compile(r"(?<![\w/~.}-])(?<!\]\()(?:\./)?(scripts/[^\s`\"';|&()<>]+)")
+# A code span that may wrap onto the next line. It closes on a backtick run as
+# long as its opener. It cannot cross a blank line or the start of a list item,
+# heading, or table row, so one stray backtick cannot flip the lines after it.
+WRAPPED_SPAN_RE = re.compile(
+    r"(?<!`)(`+)(?!`)"
+    r"(?:[^\n]|\n(?![ \t>]*(?:\n|$|(?:[-*+]|\d+[.)]|#{1,6})[ \t]|\|)))*?"
+    r"(?<!`)\1(?!`)"
+)
 INLINE_LINK_RE = re.compile(r"\[[^\]]*\]\(\s*<?([^>)\s]+)>?(?:\s+[^)]*)?\)")
 REF_LINK_RE = re.compile(r"^[ \t]*\[[^\]]+\]:[ \t]*<?([^>\s]+)>?", re.M)
 SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
@@ -88,7 +102,10 @@ URL_RE = re.compile(r"\]\([^)]*\)|<[a-z][a-z0-9+.-]*:[^>]*>|\b[a-z][a-z0-9+.-]*:
 
 # Characters that mean something structural to YAML at the start of a plain
 # scalar, so a value beginning with one is not the string it looks like.
-INDICATORS = "*&!%@`"
+INDICATORS = "*&!%@`#"
+
+# `-` and `?` are structural only before whitespace: `-foo` is plain text.
+INDICATOR_WORD_RE = re.compile(r"[-?](?:\s|$)")
 
 
 class FrontmatterError(Exception):
@@ -150,7 +167,7 @@ def read_value(raw: str | None, line: int) -> str | None:
     if value[0] in "\"'":
         return read_quoted(value, line)
 
-    if value[0] in INDICATORS:
+    if value[0] in INDICATORS or INDICATOR_WORD_RE.match(value):
         raise FrontmatterError(
             f"line {line}: value starts with `{value[0]}`, which is a YAML indicator "
             "rather than text — wrap the value in double quotes"
@@ -260,8 +277,11 @@ def match_fence(line: str) -> re.Match[str] | None:
     return FENCE_RE.match(QUOTE_RE.sub("", line, count=1))
 
 
-def strip_code(text: str) -> str:
-    """Blank out code, so a link written as an example is not checked as a real one."""
+def strip_code(text: str, keep_spans: bool = False) -> str:
+    """Blank out code, so a link written as an example is not checked as a real one.
+
+    With `keep_spans`, only fenced blocks go and inline code stays.
+    """
     kept = []
     opener = None  # the opening fence of the current block, or None
     opener_depth = 0  # how many `>` quote it
@@ -285,7 +305,10 @@ def strip_code(text: str) -> str:
             opener = None
             kept.append("")
             continue
-        kept.append("" if opener else CODE_SPAN_RE.sub("", line))
+        if opener:
+            kept.append("")
+        else:
+            kept.append(line if keep_spans else CODE_SPAN_RE.sub("", line))
     return "\n".join(kept)
 
 
@@ -365,6 +388,38 @@ def check_links(skill_dir: Path, fail) -> None:
                 fail(f"{where} links to `{target}`, which does not exist")
 
 
+def check_script_paths(skill_dir: Path, fail) -> None:
+    """Refuse a bundled script named by relative path in inline or fenced code.
+
+    Only a path that exists in the skill counts, so prose about another repo's
+    scripts passes. A span that is a link's text counts too, since an agent
+    copies the text as the command. The link's target stays relative.
+    """
+    for markdown in sorted(skill_dir.rglob("*.md")):
+        where = markdown.relative_to(skill_dir)
+        lines = markdown.read_text(encoding="utf-8").splitlines()
+        prose = strip_code("\n".join(lines), keep_spans=True)
+        # strip_code blanks a fenced line, so a line it emptied is all code.
+        code = [
+            (number, line)
+            for number, (line, kept) in enumerate(zip(lines, prose.split("\n")), start=1)
+            if not kept.strip()
+        ]
+        code += [
+            (prose.count("\n", 0, span.start()) + 1, span.group(0))
+            for span in WRAPPED_SPAN_RE.finditer(prose)
+        ]
+        for start, text in sorted(code):
+            for match in SCRIPT_PATH_RE.finditer(text):
+                if (skill_dir / match.group(1)).is_file():
+                    number = start + text.count("\n", 0, match.start())
+                    fail(
+                        f"{where}:{number} names `{match.group(1)}` by relative path, which "
+                        "resolves only from the skill's directory — write "
+                        f"`~/.claude/skills/{skill_dir.name}/{match.group(1)}`"
+                    )
+
+
 def check_spelling(skill_dir: Path, fail) -> None:
     for markdown in sorted(skill_dir.rglob("*.md")):
         where = markdown.relative_to(skill_dir)
@@ -410,6 +465,7 @@ def check_skill(skill_dir: Path) -> list[str]:
         check_fields(fields, skill_dir, fail)
 
     check_links(skill_dir, fail)
+    check_script_paths(skill_dir, fail)
     check_spelling(skill_dir, fail)
     check_scripts(skill_dir, fail)
     return problems
@@ -461,7 +517,8 @@ description: Does a thing. Use when a thing needs doing.
 
 # Good
 
-See [the reference](reference/notes.md) and run `scripts/tool.py`.
+See [the reference](reference/notes.md) and run
+`~/.claude/skills/good-skill/scripts/tool.py`.
 """
 
 CASES = [
@@ -489,6 +546,10 @@ CASES = [
     ("unclosed", {"SKILL.md": "---\nname: unclosed\ndescription: A thing.\n"}, ["never closed"]),
     ("colonic", {"SKILL.md": "---\nname: colonic\ndescription: Ratio: 1 to 2.\n---\n"}, ["colon"]),
     ("hashed", {"SKILL.md": "---\nname: hashed\ndescription: Tags a #thing #here.\n---\n"}, ["comment"]),
+    ("commented-out", {"SKILL.md": "---\nname: commented-out\ndescription: #1 way to triage.\n---\n"}, ["starts with `#`"]),
+    ("listed", {"SKILL.md": "---\nname: listed\ndescription: - A thing.\n---\n"}, ["starts with `-`"]),
+    ("queried", {"SKILL.md": "---\nname: queried\ndescription: ? A thing.\n---\n"}, ["starts with `?`"]),
+    ("dashed", {"SKILL.md": "---\nname: dashed\ndescription: -v prints more.\n---\n"}, []),
     ("typoed", {"SKILL.md": "---\nname: typoed\ndescription: A thing.\nallowed_tools: Read\n---\n"}, ["did you mean `allowed-tools`"]),
     ("doubled", {"SKILL.md": "---\nname: doubled\nname: doubled\ndescription: A thing.\n---\n"}, ["appears twice"]),
     ("folded", {"SKILL.md": "---\nname: folded\ndescription: >\n  A thing.\n---\n"}, ["block scalars"]),
@@ -555,6 +616,79 @@ CASES = [
     (
         "spanned",
         {"SKILL.md": "---\nname: spanned\ndescription: A thing.\n---\n\nWrite `[gone](reference/gone.md)` to link.\n"},
+        [],
+    ),
+    (
+        "relative-script",
+        {
+            "SKILL.md": "---\nname: relative-script\ndescription: A thing.\n---\n\nRun `scripts/a.sh <n>`, `python3 scripts/b.py`, or [`scripts/c.sh`](scripts/c.sh).\n",
+            "scripts/a.sh": "",
+            "scripts/b.py": "",
+            "scripts/c.sh": "",
+        },
+        ["names `scripts/a.sh`", "names `scripts/b.py`", "names `scripts/c.sh`"],
+    ),
+    (
+        "prefixed-script",
+        {
+            "SKILL.md": "---\nname: prefixed-script\ndescription: A thing.\n---\n\nRun `WAIT=1 scripts/a.sh`, `git diff | python3 -u scripts/b.py`, or `\"./scripts/c.sh\"`.\n",
+            "scripts/a.sh": "",
+            "scripts/b.py": "",
+            "scripts/c.sh": "",
+        },
+        ["names `scripts/a.sh`", "names `scripts/b.py`", "names `scripts/c.sh`"],
+    ),
+    (
+        "fenced-script",
+        {
+            "SKILL.md": "---\nname: fenced-script\ndescription: A thing.\n---\n\n```sh\ngit diff |\n  python3 scripts/a.py\n```\n",
+            "scripts/a.py": "",
+        },
+        [":8 names `scripts/a.py`"],
+    ),
+    (
+        "wrapped-script",
+        {
+            "SKILL.md": "---\nname: wrapped-script\ndescription: A thing.\n---\n\nPipe it through `python3\nscripts/a.py` to parse it.\n",
+            "scripts/a.py": "",
+        },
+        [":7 names `scripts/a.py`"],
+    ),
+    (
+        "double-tick-span",
+        {
+            "SKILL.md": "---\nname: double-tick-span\ndescription: A thing.\n---\n\nWrap it in `` ` `` marks, then\nrun `scripts/a.sh`.\n",
+            "scripts/a.sh": "",
+        },
+        [":7 names `scripts/a.sh`"],
+    ),
+    (
+        "stray-tick",
+        {
+            "SKILL.md": "---\nname: stray-tick\ndescription: A thing.\n---\n\n- Type a ` first.\n- Run `scripts/a.sh`.\n",
+            "scripts/a.sh": "",
+        },
+        [":7 names `scripts/a.sh`"],
+    ),
+    (
+        "stray-tick-prose",
+        {
+            "SKILL.md": "---\nname: stray-tick-prose\ndescription: A thing.\n---\n\n- Type a ` first.\n- See scripts/a.sh and `x`.\n",
+            "scripts/a.sh": "",
+        },
+        [],
+    ),
+    (
+        "absolute-script",
+        {
+            "SKILL.md": "---\nname: absolute-script\ndescription: A thing.\n---\n\nSee [the script](scripts/a.sh).\n\n```sh\n~/.claude/skills/absolute-script/scripts/a.sh\n```\n",
+            "scripts/a.sh": "",
+        },
+        [],
+    ),
+    (
+        "other-repo-script",
+        {"SKILL.md": "---\nname: other-repo-script\ndescription: A thing.\n---\n\nA project may have `scripts/setup.sh`, in `scripts/`.\n"},
         [],
     ),
     (
