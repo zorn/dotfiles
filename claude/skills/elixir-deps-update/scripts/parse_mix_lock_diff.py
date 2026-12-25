@@ -39,6 +39,7 @@ change fails loudly instead of masquerading as "no dependencies changed".
 import sys
 import re
 import json
+from urllib.parse import quote
 
 # Matches a mix.lock entry line. Mix has emitted two separator styles over
 # time and both are still in the wild, so accept either:
@@ -54,8 +55,13 @@ TAG_RE = re.compile(r'(?:^|,\s*)tag:\s*"([^"]+)"')
 EMPTY_LINE_RE = re.compile(r"^[+-]\s*(?:%\{|\}|%\{\})?\s*$")
 
 # The path in a `diff --git` header. Git's prefix is a/ and b/ by default, but
-# diff.mnemonicPrefix changes the letters.
-LOCK_HEADER_RE = re.compile(r'\s"?(?:[a-z]/)?((?:\S*/)?mix\.lock)"?$')
+# diff.mnemonicPrefix changes the letters. The header names the path twice, so
+# matching the repeat finds where a path that holds spaces begins.
+LOCK_HEADER_RE = re.compile(
+    r'^diff --git "?(?:[a-z]/)?((?:.*/)?mix\.lock)"? "?(?:[a-z]/)?\1"?$'
+)
+# A renamed lock file has two different paths. Take the new one.
+RENAMED_HEADER_RE = re.compile(r'\s"?(?:[a-z]/)?((?:\S*/)?mix\.lock)"?$')
 GITHUB_RE = re.compile(r"^(?:https://|git://|ssh://git@|git@)github\.com[/:]([^/]+/[^/]+?)(?:\.git)?/?$")
 
 
@@ -67,7 +73,8 @@ def split_lockfiles(diff_text: str) -> dict:
     for line in diff_text.splitlines():
         if line.startswith("diff --git"):
             saw_file_header = True
-            header = LOCK_HEADER_RE.search(line.rstrip())
+            line = line.rstrip()
+            header = LOCK_HEADER_RE.match(line) or RENAMED_HEADER_RE.search(line)
             current = hunks.setdefault(header.group(1), []) if header else None
             continue
         if current is not None:
@@ -139,10 +146,9 @@ def describe(app: str, lockfile: str, old, new):
             change["old_version"], change["new_version"] = old["commit"][:7], new["commit"][:7]
         repo = GITHUB_RE.match(new["url"])
         if repo:
-            change["compare_url"] = (
-                f"https://github.com/{repo.group(1)}/compare/"
-                f"{change['old_version']}...{change['new_version']}"
-            )
+            # A tag can hold characters such as # that would end the URL early.
+            old_ref, new_ref = quote(change["old_version"]), quote(change["new_version"])
+            change["compare_url"] = f"https://github.com/{repo.group(1)}/compare/{old_ref}...{new_ref}"
     return change
 
 
