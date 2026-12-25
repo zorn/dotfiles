@@ -49,7 +49,7 @@ Run the project's typecheck and the test file under change as you go; run the fu
 
 ## 4. Review before the PR exists
 
-Run `diff-review` against `main`. Reviewing here rather than after pushing is the whole point of the ordering — the diff is still cheap to change.
+Run `git fetch origin main`, then run `diff-review` against `origin/main`. A worktree's local `main` goes stale, and a stale base puts other pull requests' commits in the diff. Reviewing here rather than after pushing is the whole point of the ordering — the diff is still cheap to change.
 
 Before you apply anything from either review, note the branch's `HEAD` SHA as the **review point**. Commit each review's fixes before the next review runs. Then the fixes form a commit range that the re-review below can target.
 
@@ -57,7 +57,7 @@ Apply what it recommends. Findings arrive as a numbered decision list, and that 
 
 Once those changes are applied, run `code-review` yourself through the Skill tool. It hunts correctness bugs, which `diff-review` targets only for races between two people, or a person and a background job. Running it here means its fixes land before Copilot and the reviewer see the diff. It runs after the `diff-review` changes so that it reviews the code that will ship, those changes included.
 
-Always pass `high` as the effort level. Never pass `max` or `ultra` unless the user asks: those levels start many reviewer subagents and cost the most. Leave out `--fix` and `--comment`. Present its findings as a decision list, and apply them the same way as `diff-review`'s.
+Pass `high origin/main...HEAD`: `high` is the effort level, and the range is the target. Never pass a bare branch name: `high main` reviews main's own code and never sees this branch. Never pass `max` or `ultra` unless the user asks: those levels start many reviewer subagents and cost the most. Leave out `--fix` and `--comment`. Present its findings as a decision list, and apply them the same way as `diff-review`'s.
 
 Then re-review the fixes in a fresh subagent. First scan `git diff <review point>..HEAD` for a write path, as `diff-review` step 7 defines one, because the scan decides the subagent's tasks. Start the subagent with the Agent tool, and have it run `code-review` through the Skill tool with `high <review point>..HEAD` as its target and return the findings unchanged. The range holds only the commits that fixed findings from both reviews. The subagent matters because it has never seen the conversation that wrote those fixes, so it does not share that conversation's framing. A `code-review` called from this session may run inside it. Code written to fix a review finding gets less scrutiny than the original change, and [ADR 0009](https://github.com/zorn/dotfiles/blob/main/docs/adr/0009-re-review-the-fix-commits.md) records the evidence and why this beats a second whole-branch review. Settle its findings the same way as before.
 
