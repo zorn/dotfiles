@@ -63,8 +63,10 @@ FENCE_RE = re.compile(r"^[ \t]*(`{3,}(?=[^`]*$)|~{3,})(.*)$")
 # Any run of blockquote prefixes.
 QUOTE_RE = re.compile(r"^(?:[ \t]*>[ \t]?)*")
 CODE_SPAN_RE = re.compile(r"`+[^`]*`+")
-# A code span that runs or names a script by relative path.
-SCRIPT_SPAN_RE = re.compile(r"`+\s*(?:(?:bash|sh|zsh|fish|python3?)\s+)?(?:\./)?(scripts/[^\s`]+)")
+# A relative script path anywhere in code, such as after an interpreter, a pipe,
+# or a variable. The lookbehind skips the tail of a longer path and the target
+# of a Markdown link.
+SCRIPT_PATH_RE = re.compile(r"(?<![\w/~.}-])(?<!\]\()(?:\./)?(scripts/[^\s`\"';|&()<>]+)")
 INLINE_LINK_RE = re.compile(r"\[[^\]]*\]\(\s*<?([^>)\s]+)>?(?:\s+[^)]*)?\)")
 REF_LINK_RE = re.compile(r"^[ \t]*\[[^\]]+\]:[ \t]*<?([^>\s]+)>?", re.M)
 SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
@@ -379,7 +381,7 @@ def check_links(skill_dir: Path, fail) -> None:
 
 
 def check_script_paths(skill_dir: Path, fail) -> None:
-    """Refuse a bundled script named by relative path in inline code.
+    """Refuse a bundled script named by relative path in inline or fenced code.
 
     Only a path that exists in the skill counts, so prose about another repo's
     scripts passes. A span that is a link's text counts too, since an agent
@@ -387,11 +389,13 @@ def check_script_paths(skill_dir: Path, fail) -> None:
     """
     for markdown in sorted(skill_dir.rglob("*.md")):
         where = markdown.relative_to(skill_dir)
-        body = strip_code(markdown.read_text(encoding="utf-8"), keep_spans=True)
-        for number, line in enumerate(body.splitlines(), start=1):
-            for span in CODE_SPAN_RE.finditer(line):
-                match = SCRIPT_SPAN_RE.match(span.group(0))
-                if match and (skill_dir / match.group(1)).is_file():
+        text = markdown.read_text(encoding="utf-8")
+        prose = strip_code(text, keep_spans=True).splitlines()
+        # strip_code blanks a fenced line, so a line it emptied is all code.
+        for number, (line, kept) in enumerate(zip(text.splitlines(), prose), start=1):
+            code = " ".join(CODE_SPAN_RE.findall(kept)) if kept.strip() else line
+            for match in SCRIPT_PATH_RE.finditer(code):
+                if (skill_dir / match.group(1)).is_file():
                     fail(
                         f"{where}:{number} names `{match.group(1)}` by relative path, which "
                         "resolves only from the skill's directory — write "
@@ -606,6 +610,32 @@ CASES = [
             "scripts/c.sh": "",
         },
         ["names `scripts/a.sh`", "names `scripts/b.py`", "names `scripts/c.sh`"],
+    ),
+    (
+        "prefixed-script",
+        {
+            "SKILL.md": "---\nname: prefixed-script\ndescription: A thing.\n---\n\nRun `WAIT=1 scripts/a.sh`, `git diff | python3 -u scripts/b.py`, or `\"./scripts/c.sh\"`.\n",
+            "scripts/a.sh": "",
+            "scripts/b.py": "",
+            "scripts/c.sh": "",
+        },
+        ["names `scripts/a.sh`", "names `scripts/b.py`", "names `scripts/c.sh`"],
+    ),
+    (
+        "fenced-script",
+        {
+            "SKILL.md": "---\nname: fenced-script\ndescription: A thing.\n---\n\n```sh\ngit diff |\n  python3 scripts/a.py\n```\n",
+            "scripts/a.py": "",
+        },
+        [":8 names `scripts/a.py`"],
+    ),
+    (
+        "absolute-script",
+        {
+            "SKILL.md": "---\nname: absolute-script\ndescription: A thing.\n---\n\nSee [the script](scripts/a.sh).\n\n```sh\n~/.claude/skills/absolute-script/scripts/a.sh\n```\n",
+            "scripts/a.sh": "",
+        },
+        [],
     ),
     (
         "other-repo-script",
