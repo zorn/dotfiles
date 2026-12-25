@@ -49,7 +49,7 @@ Run the project's typecheck and the test file under change as you go; run the fu
 
 ## 4. Review before the PR exists
 
-Run `git fetch origin main`, then run `diff-review` against `origin/main`. A worktree's local `main` goes stale, and a stale base puts other pull requests' commits in the diff. Reviewing here rather than after pushing is the whole point of the ordering — the diff is still cheap to change.
+Commit the build first, and check that `git status` is clean: both reviews read only commits. Run `git fetch origin main`, then run `diff-review` against `origin/main`. A worktree's local `main` goes stale, and a stale base puts other pull requests' commits in the diff. Reviewing here rather than after pushing is the whole point of the ordering — the diff is still cheap to change.
 
 Before you apply anything from either review, note the branch's `HEAD` SHA as the **review point**. Commit each review's fixes before the next review runs. Then the fixes form a commit range that the re-review below can target.
 
