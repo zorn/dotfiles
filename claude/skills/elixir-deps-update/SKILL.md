@@ -37,6 +37,9 @@ git checkout -b deps/update-$(date +%Y-%m-%d)
 
 ### 2. Identify outdated dependencies
 
+`git ls-files '*mix.lock'` lists the lock files. When there is more than one, run
+steps 2 and 4 in the directory of each, because each has its own `mix.exs`.
+
 ```bash
 mix hex.outdated
 ```
@@ -80,8 +83,9 @@ exclude packages.
 ### 4. Apply the updates
 
 - Taking the whole set: `mix deps.update --all`. With an unpinned git dependency
-  in the project, list the packages instead, because `--all` also moves that
-  dependency to its newest commit.
+  in the project, `--all` would also move that dependency to its newest commit.
+  Run `mix deps.update` with every package that `mix hex.outdated --all` shows
+  as outdated instead. Its `--all` includes the transitive ones.
 - Skipping some: list only the ones to take — `mix deps.update dep_a dep_b …`.
 - For a **breaking** bump the user chose to take, first widen the constraint in
   `mix.exs` to allow the new major, then `mix deps.update <dep>`.
@@ -95,7 +99,9 @@ runs clean.
 
 For each major bump taken, before moving to the next one:
 
-1. Find the changelog or upgrade guide — try `https://hexdocs.pm/<pkg>/changelog.html`
+1. Find the changelog or upgrade guide. For a git dependency, look in its source
+   repo only, because an unrelated Hex package can have the same name. For a Hex
+   package, try `https://hexdocs.pm/<pkg>/changelog.html`
    first, then the package root `https://hexdocs.pm/<pkg>` for a "Changelog",
    "Upgrade Guide", or "Migration Guide" link.
 2. Apply the code changes the upgrade requires.
@@ -126,7 +132,8 @@ git diff main -- ':(glob)**/mix.lock' \
 
 This yields a JSON array holding one `{package, app, lockfile, source,
 old_version, new_version, status, compare_url}` object per changed package.
-`package` is the Hex registry name — use it to build the diff and hexdocs links.
+For a `hex` source, `package` is the registry name — use it to build the diff and
+hexdocs links.
 `app` is the lock's own key; it differs from `package` only occasionally (see
 Notes). `lockfile` tells an umbrella's lock files apart: when more than one
 changed, name the lock file beside each package. `source` is `hex` or `git`. A
@@ -135,7 +142,7 @@ warns on stderr that lines did not parse, stop and fix the script rather than
 shipping a PR body that silently omits those packages.
 
 Classify each as **direct** (named in the `deps/0` function of `mix.exs`) or
-**transitive** (everything else):
+**transitive** (everything else), using the `mix.exs` beside its `lockfile`:
 
 ```bash
 sed -n '/defp deps do/,/^  end/p' mix.exs | grep -oE '\{:[a-zA-Z0-9_]+' | sed 's/{://' | sort -u
@@ -144,8 +151,9 @@ sed -n '/defp deps do/,/^  end/p' mix.exs | grep -oE '\{:[a-zA-Z0-9_]+' | sed 's
 For each changed package `<pkg>` going `<old>` → `<new>`:
 
 - **Diff link** (no fetch): `https://diff.hex.pm/diff/<pkg>/<old>..<new>` for a
-  Hex package, or `compare_url` for a git one. When `compare_url` is null, or the
-  `status` is `switched` or `added` or `removed`, there is no diff link. Say in
+  Hex package, or `compare_url` for a git one. There is no diff link when
+  a git package's `compare_url` is null, or when any package's `status` is
+  `switched`, `added`, or `removed`. Say in
   words what changed instead, such as "switched from Hex 1.0.0 to git v1.1.0".
 - **Changelog link + highlights** — where a library publishes its changelog
   varies, so walk the lookup ladder in
@@ -165,8 +173,8 @@ For each changed package `<pkg>` going `<old>` → `<new>`:
     `@handle` notifies an unrelated person. Rewrite issue references as
     `<owner>/<repo>#123` and strip `@handle` credits; see
     [reference/finding-changelogs.md](reference/finding-changelogs.md#quoting-safely-cross-repo-references).
-    For a git dependency, start the ladder at its source repo, since Hex and
-    hexdocs may not have it. If the ladder runs out, drop the changelog link, say "no changelog found",
+    For a git dependency, start the ladder at its source repo, since an
+    unrelated Hex package can have the same name. If the ladder runs out, drop the changelog link, say "no changelog found",
     and keep the diff link.
 
 Assemble the body. Join the diff and changelog links with ` · `; for one-line

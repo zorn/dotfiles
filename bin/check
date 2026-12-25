@@ -114,8 +114,8 @@ selected workflows && require actionlint 'brew install actionlint' \
 selected shell && require shellcheck 'brew install shellcheck' \
   'https://github.com/koalaman/shellcheck#installing'
 # bin/check-skills and bin/test-mix-lock-parser are Python, which is why
-# python3 is a tool this needs. They have
-# no third-party dependencies, so a stock interpreter is the whole requirement.
+# python3 is a tool this needs. They have no third-party dependencies, so a
+# stock interpreter is the whole requirement.
 selected skills && require python3 'brew install python' \
   'https://www.python.org/downloads/'
 # bin/link builds ~/.claude/settings.json with jq, so bin/test-link needs it.
