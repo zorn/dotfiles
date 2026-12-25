@@ -1,15 +1,15 @@
 ---
 name: elixir-deps-update
-description: Update this project's Hex dependencies and open a PR documenting every version change.
+description: Update this project's Hex and git dependencies and open a PR documenting every version change.
 disable-model-invocation: true
 ---
 
 # Update Elixir Dependencies & Open a PR
 
-Update this project's outdated Hex dependencies — all of them by default, or all
+Update this project's outdated Hex and git dependencies — all of them by default, or all
 but a set the user opts out of — verify with `mix precommit`, then open a pull
 request whose body documents every direct and transitive version change with a
-`diff.hex.pm` link, a version-anchored changelog link, and inlined changelog
+diff link, a version-anchored changelog link, and inlined changelog
 highlights.
 
 ## Requirements
@@ -41,7 +41,23 @@ git checkout -b deps/update-$(date +%Y-%m-%d)
 mix hex.outdated
 ```
 
-Read the output and split it into:
+That command never lists a git dependency, so check those too. List them from
+the lock:
+
+```bash
+grep '{:git,' mix.lock
+```
+
+- **Pinned to a `tag:`** — compare the tag with the newest upstream release:
+  `gh release view --repo <owner>/<repo> --json tagName --jq .tagName` on
+  GitHub. For another host, or a repo with no releases, use
+  `git ls-remote --tags --refs --sort=-v:refname <url>` and take the newest
+  tag that is not a pre-release. A newer tag makes it outdated.
+- **No `tag:`** (it tracks a branch, a `ref:`, or the default branch) — there is
+  no version to compare. Report it to the user as unpinned, and do not count it
+  as outdated.
+
+Split everything outdated, from Hex and git alike, into:
 
 - **Safe** — only the patch or minor version changed (no major bump)
 - **Breaking** — the major version changed (e.g. `1.x` → `2.x`)
@@ -55,17 +71,22 @@ to the user.
 
 The default is to update **everything**. Ask the user whether they want to opt
 any packages out of this run; the default answer is none. Record the resulting
-update set (all outdated packages minus any they skip).
+update set (all outdated packages minus any they skip). An unpinned git
+dependency stays out of the set unless the user asks for it.
 
 **Done when:** there is an explicit update set and the user has had the chance to
 exclude packages.
 
 ### 4. Apply the updates
 
-- Taking the whole set: `mix deps.update --all`.
+- Taking the whole set: `mix deps.update --all`. With an unpinned git dependency
+  in the project, list the packages instead, because `--all` also moves that
+  dependency to its newest commit.
 - Skipping some: list only the ones to take — `mix deps.update dep_a dep_b …`.
 - For a **breaking** bump the user chose to take, first widen the constraint in
   `mix.exs` to allow the new major, then `mix deps.update <dep>`.
+- For a **git** bump, change the `tag:` in `mix.exs` to the new tag, then
+  `mix deps.update <dep>`. `mix deps.update` alone never moves a tag.
 
 **Done when:** `mix.lock` reflects exactly the intended set and `mix deps.get`
 runs clean.
@@ -99,16 +120,19 @@ tests — and re-run until it exits 0.
 Extract the actual version changes from the lock diff and classify them:
 
 ```bash
-git diff main -- mix.lock \
+git diff main -- ':(glob)**/mix.lock' \
   | python3 ~/.claude/skills/elixir-deps-update/scripts/parse_mix_lock_diff.py
 ```
 
-This yields a JSON array holding one `{package, app, old_version, new_version,
-status}` object per changed package. `package` is the Hex registry name — use
-it to build the diff and hexdocs links. `app` is the lock's own key; it differs
-from `package` only occasionally (see Notes). If the script warns on stderr
-that lines look like Hex entries but didn't parse, stop and fix the script
-rather than shipping a PR body that silently omits those packages.
+This yields a JSON array holding one `{package, app, lockfile, source,
+old_version, new_version, status, compare_url}` object per changed package.
+`package` is the Hex registry name — use it to build the diff and hexdocs links.
+`app` is the lock's own key; it differs from `package` only occasionally (see
+Notes). `lockfile` tells an umbrella's lock files apart: when more than one
+changed, name the lock file beside each package. `source` is `hex` or `git`. A
+git version is a tag, or a short commit when there is no tag. If the script
+warns on stderr that lines did not parse, stop and fix the script rather than
+shipping a PR body that silently omits those packages.
 
 Classify each as **direct** (named in the `deps/0` function of `mix.exs`) or
 **transitive** (everything else):
@@ -119,7 +143,10 @@ sed -n '/defp deps do/,/^  end/p' mix.exs | grep -oE '\{:[a-zA-Z0-9_]+' | sed 's
 
 For each changed package `<pkg>` going `<old>` → `<new>`:
 
-- **Diff link** (always available, no fetch): `https://diff.hex.pm/diff/<pkg>/<old>..<new>`
+- **Diff link** (no fetch): `https://diff.hex.pm/diff/<pkg>/<old>..<new>` for a
+  Hex package, or `compare_url` for a git one. When `compare_url` is null, or the
+  `status` is `switched` or `added` or `removed`, there is no diff link. Say in
+  words what changed instead, such as "switched from Hex 1.0.0 to git v1.1.0".
 - **Changelog link + highlights** — where a library publishes its changelog
   varies, so walk the lookup ladder in
   [reference/finding-changelogs.md](reference/finding-changelogs.md) (hexdocs
@@ -138,7 +165,8 @@ For each changed package `<pkg>` going `<old>` → `<new>`:
     `@handle` notifies an unrelated person. Rewrite issue references as
     `<owner>/<repo>#123` and strip `@handle` credits; see
     [reference/finding-changelogs.md](reference/finding-changelogs.md#quoting-safely-cross-repo-references).
-    If the ladder runs out, drop the changelog link, say "no changelog found",
+    For a git dependency, start the ladder at its source repo, since Hex and
+    hexdocs may not have it. If the ladder runs out, drop the changelog link, say "no changelog found",
     and keep the diff link.
 
 Assemble the body. Join the diff and changelog links with ` · `; for one-line
@@ -160,7 +188,11 @@ transitive entries put both links and the note on the same line:
 
 Omit a section entirely if it has no entries — no empty headers.
 
-**Done when:** every package in the diff JSON has a diff link and either a
+For a git dependency, put its `compare_url` where the template has the
+`diff.hex.pm` link.
+
+**Done when:** every package in the diff JSON has a diff link, or words in its
+place where step 7 says there is none, and either a
 version-anchored changelog link with highlights, or an explicit "no changelog
 found" note — and no quoted highlight carries a bare `#123` or `@handle`.
 
@@ -207,5 +239,5 @@ Report the PR URL back to the user.
   links from `package`.
 - `mix.lock` entries use either `"app" => {:hex, ...}` or `"app": {:hex, ...}`
   depending on the Mix version that wrote them; the parser accepts both.
-- If `mix hex.outdated` reports nothing outdated, tell the user and stop —
+- If step 2 finds nothing outdated in Hex or git, tell the user and stop —
   don't cut a branch or open an empty PR.

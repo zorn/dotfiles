@@ -37,7 +37,10 @@
 #                waiting in silence.
 #   skills     — bin/check-skills over claude/skills. A skill whose
 #                frontmatter is malformed never activates and never says so,
-#                which makes it the failure most worth automating.
+#                which makes it the failure most worth automating. It also
+#                runs bin/test-mix-lock-parser, here because it is Python. A
+#                change that parser drops is a dependency the update PR
+#                never mentions.
 #   link       — bin/test-link, which runs bin/link against a throwaway HOME.
 #                The settings build must never overwrite a change made in
 #                Claude Code's UI, and nothing else would notice if it did.
@@ -208,6 +211,9 @@ check_skills() {
   local failed=0
   ./bin/check-skills --self-test || failed=1
   ./bin/check-skills || failed=1
+
+  printf '\n==> test-mix-lock-parser: dependency changes read from a lock diff\n'
+  ./bin/test-mix-lock-parser || failed=1
   return "$failed"
 }
 
@@ -250,6 +256,8 @@ advise() {
     skills)
       printf 'A check-skills finding means a skill would not load, or would load\n' >&2
       printf 'with a mangled description. Nothing at runtime reports either one.\n' >&2
+      printf 'A test-mix-lock-parser failure means a dependency update PR could\n' >&2
+      printf 'leave out a change, or describe it wrongly.\n' >&2
       ;;
     link)
       printf 'A test-link failure means bin/link could overwrite a change made in\n' >&2

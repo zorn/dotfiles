@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Run elixir-deps-update's lock parser over small diffs and check its answer.
+
+The parser's mistakes are quiet: a change it drops is a dependency the pull
+request body never mentions. Each kind of lock entry and each way to miss one
+gets a case here.
+"""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+PARSER = (
+    Path(__file__).resolve().parent.parent
+    / "claude/skills/elixir-deps-update/scripts/parse_mix_lock_diff.py"
+)
+
+A, B = "a" * 40, "b" * 40
+
+
+def hex_entry(app, version, name=None, sep=": "):
+    return f'  "{app}"{sep}{{:hex, :{name or app}, "{version}", "c0ffee", [:mix], [], "hexpm", "beef"}},'
+
+
+def git_entry(app, commit, options="", url=None):
+    return f'  "{app}": {{:git, "{url or f"https://github.com/acme/{app}.git"}", "{commit}", [{options}]}},'
+
+
+def diff(old, new, path="mix.lock", header=None):
+    header = header or f"diff --git a/{path} b/{path}"
+    lines = [header, f"--- a/{path}", f"+++ b/{path}", "@@ -1,3 +1,3 @@", " %{"]
+    return "\n".join(lines + [f"-{e}" for e in old] + [f"+{e}" for e in new] + [" }"]) + "\n"
+
+
+def row(app, status, old, new, source="hex", compare=None, package=None, lockfile="mix.lock"):
+    return {
+        "package": package or app, "app": app, "lockfile": lockfile, "source": source,
+        "old_version": old, "new_version": new, "status": status, "compare_url": compare,
+    }
+
+
+COMPARE = "https://github.com/acme/ui/compare/"
+
+# (name, diff, expected changes, text stderr must hold, or "" for silence)
+CASES = [
+    ("a Hex bump", diff([hex_entry("jason", "1.4.0")], [hex_entry("jason", "1.4.4")]),
+     [row("jason", "bumped", "1.4.0", "1.4.4")], ""),
+    ("a Hex name that differs from the app", diff([], [hex_entry("app", "1.0.0", name="pkg")]),
+     [row("app", "added", None, "1.0.0", package="pkg")], ""),
+    ("an entry reformatted without a change",
+     diff([hex_entry("jason", "1.4.4", sep=" => ")], [hex_entry("jason", "1.4.4")]),
+     [], "no mix.lock version changes"),
+    ("a git tag bump",
+     diff([git_entry("ui", A, 'tag: "v1.0.0", depth: 1')], [git_entry("ui", B, 'tag: "v1.1.0", depth: 1')]),
+     [row("ui", "bumped", "v1.0.0", "v1.1.0", "git", COMPARE + "v1.0.0...v1.1.0")], ""),
+    ("a git dependency with no tag", diff([git_entry("ui", A)], [git_entry("ui", B)]),
+     [row("ui", "bumped", "aaaaaaa", "bbbbbbb", "git", COMPARE + "aaaaaaa...bbbbbbb")], ""),
+    ("a git tag moved to another commit",
+     diff([git_entry("ui", A, 'tag: "v1"')], [git_entry("ui", B, 'tag: "v1"')]),
+     [row("ui", "bumped", "aaaaaaa", "bbbbbbb", "git", COMPARE + "aaaaaaa...bbbbbbb")], ""),
+    ("a git host other than GitHub",
+     diff([git_entry("ui", A, url="https://example.com/ui.git")], [git_entry("ui", B, url="https://example.com/ui.git")]),
+     [row("ui", "bumped", "aaaaaaa", "bbbbbbb", "git")], ""),
+    ("a git dependency removed", diff([git_entry("ui", A, 'tag: "v1"')], []),
+     [row("ui", "removed", "v1", None, "git")], ""),
+    ("a switch from Hex to git",
+     diff([hex_entry("ui", "1.0.0")], [git_entry("ui", B)]),
+     [row("ui", "switched", "1.0.0", "bbbbbbb", "git")], ""),
+    ("a switch to a fork at the same tag",
+     diff([git_entry("ui", A, 'tag: "v1"')], [git_entry("ui", A, 'tag: "v1"', "https://github.com/fork/ui.git")]),
+     [row("ui", "switched", "v1", "v1", "git")], ""),
+    ("two lock files with different changes",
+     diff([hex_entry("jason", "1.4.0")], [hex_entry("jason", "1.4.4")])
+     + diff([hex_entry("jason", "1.2.0")], [hex_entry("jason", "1.3.0")], "apps/foo/mix.lock"),
+     [row("jason", "bumped", "1.4.0", "1.4.4"),
+      row("jason", "bumped", "1.2.0", "1.3.0", lockfile="apps/foo/mix.lock")], ""),
+    ("a header with mnemonic prefixes",
+     diff([hex_entry("jason", "1.4.0")], [hex_entry("jason", "1.4.4")], header="diff --git c/mix.lock w/mix.lock"),
+     [row("jason", "bumped", "1.4.0", "1.4.4")], ""),
+    ("a changed file that is not a lock",
+     diff([], [hex_entry("jason", "1.4.4")], "docs/mix.lock.md"), [], ""),
+    ("a new lock file with its braces added",
+     "diff --git a/mix.lock b/mix.lock\n+%{\n+" + hex_entry("jason", "1.4.4") + "\n+}\n",
+     [row("jason", "added", None, "1.4.4")], ""),
+    ("an entry of an unknown kind", diff([], ['  "x": {:svn, "y"},']), [], "did not parse"),
+]
+
+
+def main():
+    failed = 0
+    for name, text, want, stderr in CASES:
+        run = subprocess.run([sys.executable, str(PARSER)], input=text, capture_output=True, text=True)
+        got = json.loads(run.stdout) if run.returncode == 0 else run.stderr
+        quiet_ok = stderr in run.stderr if stderr else not run.stderr
+        if got == want and quiet_ok:
+            print(f"  pass  {name}")
+        else:
+            failed = 1
+            print(f"  FAIL  {name}\n        want {want}\n        got  {got}\n        stderr {run.stderr!r}")
+    return failed
+
+
+if __name__ == "__main__":
+    sys.exit(main())
