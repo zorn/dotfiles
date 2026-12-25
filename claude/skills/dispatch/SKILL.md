@@ -69,11 +69,13 @@ GitHub numbers issues and pull requests from one sequence, so a bare number is o
 
    The prompt returns once the agent starts its turn. Each agent pauses when `/implement` needs a decision, so `blocked` is expected, at once or later. A resumed agent finds its open pull request, and `/implement` sends it straight to the review feedback.
 
-   A PR row's prompt names no skill, because the user decides what runs:
+   A PR row's prompt names no skill, because the user decides what runs. It has the agent read the pull request's body and comments first. `/code-review` sees only the diff, and its findings come back to this session. The body can explain a finding as a deliberate trade-off, and a thread may already have raised it, so the session weighs each finding against both:
 
    ```sh
-   herdr agent prompt pr-123 "This worktree holds PR #123 (<title>) by <author>, on branch <branch>. Wait for instructions." --wait --until working --until blocked
+   herdr agent prompt pr-123 "This worktree holds PR #123 (<title>) by <author>, on branch <branch>. Read its body with \`gh pr view 123\`, its conversation and reviews with \`gh pr view 123 --comments\`, and its inline review threads with \`gh api --paginate 'repos/{owner}/{repo}/pulls/123/comments' --jq '.[] | {id, in_reply_to_id, path, line, user: .user.login, body}'\`. When review findings come back, check each one against the body and threads: say whether the body explains it as a deliberate trade-off, or a thread already raised it. Then wait for instructions." --wait --until working --until blocked
    ```
+
+   Outside a terminal, `--comments` prints the comments without the body, so the prompt needs both `gh pr view` calls. `gh api` fills in `{owner}` and `{repo}` from the worktree's remote, so type them literally.
 
    When `mine` is false, add "Do not commit or push." to the prompt. The branch belongs to someone else.
 
