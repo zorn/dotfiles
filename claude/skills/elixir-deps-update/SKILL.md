@@ -22,6 +22,11 @@ highlights.
 
 ### 1. Preflight — clean tree, fresh branch
 
+`git ls-files '*mix.lock'` lists the lock files. Each is a separate project, and
+one run of this skill updates one project in its own PR. When there is more than
+one, ask the user which to update, and run every step from that project's
+directory. An umbrella with a single root lock is one project.
+
 Confirm `git status` is clean. If there are uncommitted changes, stop and ask
 the user how to proceed — don't fold unrelated work into a dependency PR.
 
@@ -36,9 +41,6 @@ git checkout -b deps/update-$(date +%Y-%m-%d)
 **Done when:** on a new branch off up-to-date `main` with a clean tree.
 
 ### 2. Identify outdated dependencies
-
-`git ls-files '*mix.lock'` lists the lock files. When there is more than one, run
-steps 2 and 4 in the directory of each, because each has its own `mix.exs`.
 
 ```bash
 mix hex.outdated
@@ -85,7 +87,8 @@ exclude packages.
 - Taking the whole set: `mix deps.update --all`. With an unpinned git dependency
   in the project, `--all` would also move that dependency to its newest commit.
   Run `mix deps.update` with every package that `mix hex.outdated --all` shows
-  as outdated instead. Its `--all` includes the transitive ones.
+  as outdated instead, plus any unpinned git dependency the user asked for. That
+  `--all` includes the transitive ones.
 - Skipping some: list only the ones to take — `mix deps.update dep_a dep_b …`.
 - For a **breaking** bump the user chose to take, first widen the constraint in
   `mix.exs` to allow the new major, then `mix deps.update <dep>`.
@@ -126,7 +129,7 @@ tests — and re-run until it exits 0.
 Extract the actual version changes from the lock diff and classify them:
 
 ```bash
-git diff main -- ':(glob)**/mix.lock' \
+git diff main -- mix.lock \
   | python3 ~/.claude/skills/elixir-deps-update/scripts/parse_mix_lock_diff.py
 ```
 
@@ -135,17 +138,16 @@ old_version, new_version, status, compare_url}` object per changed package.
 For a `hex` source, `package` is the registry name — use it to build the diff and
 hexdocs links.
 `app` is the lock's own key; it differs from `package` only occasionally (see
-Notes). `lockfile` tells an umbrella's lock files apart: when more than one
-changed, name the lock file beside each package. `source` is `hex` or `git`. A
+Notes). `lockfile` is the lock file's path. `source` is `hex` or `git`. A
 git version is a tag, or a short commit when there is no tag. If the script
 warns on stderr that lines did not parse, stop and fix the script rather than
 shipping a PR body that silently omits those packages.
 
-Classify each as **direct** (named in the `deps/0` function of `mix.exs`) or
-**transitive** (everything else), using the `mix.exs` beside its `lockfile`:
+Classify each as **direct** (named in the `deps/0` function of `mix.exs`, or of a
+child app's `mix.exs` in an umbrella) or **transitive** (everything else):
 
 ```bash
-sed -n '/defp deps do/,/^  end/p' mix.exs | grep -oE '\{:[a-zA-Z0-9_]+' | sed 's/{://' | sort -u
+git ls-files mix.exs 'apps/*/mix.exs' | xargs sed -n '/defp deps do/,/^  end/p' | grep -oE '\{:[a-zA-Z0-9_]+' | sed 's/{://' | sort -u
 ```
 
 For each changed package `<pkg>` going `<old>` → `<new>`:
