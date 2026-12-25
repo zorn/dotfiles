@@ -21,7 +21,7 @@ The first time `wt` runs a repo's own hooks, it asks you to approve them.
 wt herdr <branch>
 ```
 
-That creates the worktree and opens it in Herdr as its own workspace. Before `wt` returns, the hooks copy `_build` and `deps`, and write the worktree's port and database names to `.env.worktree`. The databases are then created and migrated in the background. `wt config state logs get` lists the log files, and that step's log is `post-start/postgres.log`.
+That creates the worktree and opens it in Herdr as its own workspace. Before `wt` returns, the hooks copy `_build` and `deps`, and write the worktree's port and database names to `.env.worktree`. A background step then fetches the branch's deps, and creates and migrates the databases. The fetch comes first because the copied `deps` match the primary checkout's `mix.lock`, and Mix refuses to set up the databases when the branch's lock differs. `wt config state logs get` lists the log files, and that step's log is `post-start/postgres.log`.
 
 The workspace takes a short label: `zorn/issue-271-error-rate-without-scanners` shows as `#271 error rate`. Herdr's sidebar cuts long names off, so full issue branch names look alike there. Any other branch name becomes the label unchanged. Put the branch before any flags, because the alias reads the label from its first argument.
 
@@ -86,6 +86,6 @@ An app opts in with four changes in its own repo. [zorn/flick#194](https://githu
 
 - [`config.toml`](config.toml) registers the hooks and the `wt herdr` and `wt herdr-resume` aliases.
 - [`hooks/pre-start`](hooks/pre-start) copies build state and writes the port, for any repo with a `mix.exs`.
-- [`hooks/postgres`](hooks/postgres) names, creates, and drops per-worktree databases for an app that opts in.
+- [`hooks/postgres`](hooks/postgres) names, creates, and drops per-worktree databases for an app that opts in. Its create step fetches deps first.
 - [`hooks/herdr`](hooks/herdr) closes a worktree's Herdr workspace.
 - [`hooks/pre-remove`](hooks/pre-remove) runs the Herdr close, the database drop, and the port clear.

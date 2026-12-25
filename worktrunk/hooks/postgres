@@ -76,6 +76,10 @@ case "$1" in
     printf 'postgres: databases %s and %s\n' "$dev_database" "$test_database"
     ;;
   create)
+    # The global pre-start hook cloned deps from the primary checkout, whose
+    # mix.lock can differ from this branch's. Mix then stops ecto.setup on a
+    # lock mismatch. The fetch changes only this worktree's copy.
+    mix deps.get
     # Each command reads the names from .env.worktree through config/runtime.exs.
     mix ecto.setup
     MIX_ENV="test" mix ecto.create
