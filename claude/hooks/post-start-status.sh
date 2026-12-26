@@ -14,10 +14,9 @@
 
 set -euo pipefail
 
-# Outside a git repo, or in one no hook has touched, there is nothing to say.
-git_dir="$(git rev-parse --absolute-git-dir 2>/dev/null)" || exit 0
+# Outside a git repo, or in one no hook has touched, there are no records.
+git_dir="$(git rev-parse --absolute-git-dir 2>/dev/null)" || git_dir=""
 records="$git_dir/wt-post-start"
-[ -d "$records" ] || exit 0
 
 # Nine minutes covers a fresh deps fetch and a seed. A step still running
 # then is stuck, not slow. Tests set POST_START_WAIT_SECONDS to
@@ -36,6 +35,7 @@ timeout_ms=$(((limit + 60) * 1000))
 #              unrecognized record reads the same way.
 states() {
   local file state detail
+  [ -n "$git_dir" ] || return 0
   for file in "$records"/*; do
     # Hook names have no dot. A name with one is the writer's temporary file.
     case "${file##*/}" in *.* | '*') continue ;; esac
@@ -43,7 +43,7 @@ states() {
     detail=""
     read -r state detail <"$file" || true
     case "$state" in
-      ok | failed) ;;
+      ok | failed | dropped) ;;
       pending | running)
         if [[ ! "$detail" =~ ^[0-9]+$ ]] || [ $(($(date +%s) - detail)) -ge "$limit" ]; then
           if [ "$state" = pending ]; then state=unstarted; else state=stopped; fi
@@ -61,7 +61,9 @@ stop_advice() {
   printf 'The databases for this worktree may be missing or incomplete.\n'
   printf 'Tell the user before you run anything that needs the databases.\n'
   printf 'Do not try to repair the setup yourself.\n'
-  printf '`wt config state logs get` lists the post-start log.\n'
+  printf '`wt config state logs get` lists the post-start log. Once the user fixes\n'
+  printf 'the cause, they can run `wt hook post-start` in the worktree. It reruns\n'
+  printf 'setup and updates this report.\n'
 }
 
 report_ended() {
@@ -72,6 +74,9 @@ report_ended() {
       ;;
     failed)
       printf 'Worktree setup failed: %s post-start exited %s.\n' "$1" "$3"
+      ;;
+    dropped)
+      printf 'Worktree databases dropped: a removal started to drop the %s databases, then stopped.\n' "$1"
       ;;
     stopped)
       printf 'Worktree setup stopped: %s post-start recorded no outcome.\n' "$1"
@@ -111,9 +116,14 @@ wait_for_steps() {
     current="$(states)"
   done
 
+  # The agent's shell may have left the worktree. Success here would send it on
+  # to databases that are still being created.
+  if [ -z "$current" ]; then
+    printf 'No worktree setup is recorded for %s. Run this from the worktree.\n' "$PWD"
+    return 1
+  fi
+
   while read -r name state detail; do
-    # With no records, the here-string still yields one empty line.
-    [ -n "$name" ] || continue
     case "$state" in
       pending | running)
         printf '%s post-start is still running after a wait of %s minutes.\n' "$name" "$minutes"

@@ -10,23 +10,33 @@
 #
 # A record is one line: `pending <epoch seconds>` from pre-start,
 # `running <epoch seconds>` while post-start works, then `ok` or
-# `failed <exit status>`. The times let the reader give up on a step that
+# `failed <exit status>`. `dropped` means a removal started to undo the step.
+# The times let the reader give up on a step that
 # never started, or that died without its exit trap.
+
+post_start_file() {
+  printf '%s/wt-post-start/%s\n' "$(git rev-parse --absolute-git-dir)" "$1"
+}
 
 # Write a temporary file, then rename it over the record. A reader then never
 # sees the record empty or half written.
 post_start_write() {
   local file
-  file="$(git rev-parse --absolute-git-dir)/wt-post-start/$1"
+  file="$(post_start_file "$1")"
   mkdir -p "${file%/*}"
   printf '%s\n' "$2" >"$file.tmp.$$"
   mv -f "$file.tmp.$$" "$file"
 }
 
-# Call from the hook's pre-start step. wt waits for pre-start, so the record
-# exists before any agent starts in the worktree. An agent that finds no
-# record assumes the worktree is ready.
+# Call first in the hook's pre-start step, so a failure there is on record. wt
+# waits for pre-start, so the record exists before any agent starts in the
+# worktree. An agent that finds no record assumes the worktree is ready.
 post_start_pending() {
+  # A hand-run pre-start does not start post-start. A new pending record would
+  # then turn a finished setup into one that never ran.
+  if grep -qx ok "$(post_start_file "$1")" 2>/dev/null; then
+    return 0
+  fi
   post_start_write "$1" "pending $(date +%s)"
 }
 
@@ -44,12 +54,19 @@ post_start_begin() {
   post_start_write "$1" "running $(date +%s)"
 }
 
+# Call before the hook undoes the step. A removal that then stops leaves a
+# worktree whose record would otherwise still say ok.
+post_start_dropped() {
+  post_start_write "$1" dropped
+}
+
+# A failed write, such as on a full disk, must not stop the notification.
 post_start_finish() {
   local status=$?
   if [ "$status" -eq 0 ]; then
     post_start_write "$post_start_name" ok
   else
-    post_start_write "$post_start_name" "failed $status"
+    post_start_write "$post_start_name" "failed $status" || true
     post_start_notify "$status"
   fi
   exit "$status"

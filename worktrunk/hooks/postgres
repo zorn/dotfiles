@@ -67,6 +67,7 @@ print_manual_drop() {
 
 case "$1" in
   names)
+    post_start_pending postgres
     # The global pre-start hook creates .env.worktree, and this appends to it.
     # Fail loudly if that hook has not run, rather than write half a file.
     if [ ! -f .env.worktree ]; then
@@ -79,7 +80,6 @@ case "$1" in
     printf 'DEV_DATABASE_NAME=%s\nTEST_DATABASE_NAME=%s\n' "$dev_database" "$test_database" >>.env.worktree
     wt config state vars set "dev-database=$dev_database"
     wt config state vars set "test-database=$test_database"
-    post_start_pending postgres
     printf 'postgres: databases %s and %s\n' "$dev_database" "$test_database"
     ;;
   create)
@@ -137,6 +137,7 @@ case "$1" in
       exit 1
     fi
 
+    post_start_dropped postgres
     # The app's runtime.exs prefers a shell variable over .env.worktree. So the
     # drop uses the app's own connection settings.
     if ! DEV_DATABASE_NAME="$dev_database" mix ecto.drop ||

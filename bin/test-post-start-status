@@ -125,6 +125,13 @@ output="$(run_hook)" || true
 assert_says 'session start reports a running record with no time as stopped' \
   'postgres post-start recorded no outcome'
 
+# A removal that stopped partway leaves the worktree without its databases.
+new_repo
+record postgres dropped
+output="$(run_hook)" || true
+assert_says 'session start says a stopped removal dropped the databases' \
+  'a removal started to drop the postgres databases, then stopped'
+
 # The primary checkout's record says nothing about a linked worktree.
 new_repo
 mkdir -p "$primary/.git/wt-post-start"
@@ -140,6 +147,8 @@ output="$(run_hook)" || true
 assert_says 'session start names a failed step and its exit status' 'postgres post-start exited 1'
 assert_says 'session start tells the agent not to repair the setup' \
   'Do not try to repair the setup yourself.'
+# shellcheck disable=SC2016
+assert_says 'session start names the command that reruns setup' '`wt hook post-start`'
 assert_says 'session start reports the finished step beside a failed one' \
   'other post-start succeeded'
 
@@ -185,12 +194,29 @@ run_wait 1
 assert 'wait fails when a step outlasts the wait' test "$status" -eq 1
 assert_says 'wait says the step is still running' 'postgres post-start is still running'
 
+new_repo
+record postgres dropped
+run_wait 30
+assert 'wait fails when a stopped removal dropped the databases' test "$status" -eq 1
+
+# An agent's shell can sit in another directory. Success there would send it on
+# to databases that are still being created.
+new_repo
+run_wait 30
+assert 'wait fails where there is no record' test "$status" -eq 1
+assert_says 'wait says to run it from the worktree' 'Run this from the worktree'
+status=0
+(cd "$scratch/plain" && "$hook" --wait >/dev/null) || status=$?
+assert 'wait fails outside a git repo' test "$status" -eq 1
+
 # A writer killed before its first rename leaves only its temporary file.
 new_repo
 mkdir -p "$records"
 printf 'pending' >"$records/postgres.tmp.1"
 run_wait 30
-assert 'wait ignores a leftover temporary file' test "$status$output" = 0
+assert 'wait does not take a leftover temporary file as a record' test "$status" -eq 1
+output="$(run_hook)" || true
+assert 'session start ignores a leftover temporary file' test -z "$output"
 
 new_repo
 record postgres ok

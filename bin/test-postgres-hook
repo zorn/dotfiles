@@ -22,18 +22,27 @@ hook="$repo_root/worktrunk/hooks/postgres"
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 
+# `wt` fails on `step eval` when FAKE_WT_FAIL is set.
+#
 # `mix` logs its MIX_ENV and arguments. It fails on the command named in
 # FAKE_MIX_FAIL. On the one in FAKE_MIX_HANG, it waits while $FAKE_MIX_HOLD
-# exists. `herdr` logs each notification. FAKE_HERDR picks a problem: `down`,
+# exists. On the one in FAKE_MIX_BREAK, it fails and leaves the record
+# unwritable, as a full disk would. `herdr` logs each notification. FAKE_HERDR picks a problem: `down`,
 # `stopped`, or `mute`, where showing a notification fails. Its failures exit
 # 7, so a Herdr status that leaks into the hook's own shows.
 mkdir -p "$scratch/bin"
 cat >"$scratch/bin/wt" <<'FAKE'
 #!/usr/bin/env bash
 case "$*" in
+  'step eval '*) [ -z "${FAKE_WT_FAIL:-}" ] || exit 1 ;;
+esac
+case "$*" in
   'step eval '*_dev_*) printf 'app_dev_feature_x\n' ;;
   'step eval '*_test_*) printf 'app_test_feature_x\n' ;;
-  'config state vars set '*) ;;
+  'step eval {{ branch }}') printf 'feature-x\n' ;;
+  'config state vars get dev-database') printf 'app_dev_feature_x\n' ;;
+  'config state vars get test-database') printf 'app_test_feature_x\n' ;;
+  'config state vars set '* | 'config state vars clear '*) ;;
   *) printf 'unexpected wt call: %s\n' "$*" >&2; exit 1 ;;
 esac
 FAKE
@@ -42,6 +51,12 @@ cat >"$scratch/bin/mix" <<'FAKE'
 printf '%s %s\n' "${MIX_ENV:-unset}" "$*" >>"$FAKE_MIX_CALLS"
 if [ "$1" = "${FAKE_MIX_HANG:-}" ]; then
   while [ -e "$FAKE_MIX_HOLD" ]; do sleep 0.1; done
+fi
+if [ "$1" = "${FAKE_MIX_BREAK:-}" ]; then
+  # A file where the record's directory belongs stops every write, even root's.
+  rm -r "$FAKE_RECORDS"
+  : >"$FAKE_RECORDS"
+  exit 1
 fi
 [ "$1" != "${FAKE_MIX_FAIL:-}" ] || exit 1
 FAKE
@@ -70,6 +85,7 @@ new_case() {
   worktree="$scratch/$case_number-linked"
   export FAKE_MIX_CALLS="$scratch/$case_number.mix"
   export FAKE_HERDR_CALLS="$scratch/$case_number.herdr"
+  export FAKE_RECORDS="$primary/.git/worktrees/$case_number-linked/wt-post-start"
   export FAKE_MIX_HOLD="$scratch/$case_number.hold"
   git init -q "$primary"
   git -C "$primary" -c user.name=test -c user.email=test@example.com \
@@ -82,7 +98,7 @@ new_case() {
 }
 
 record() {
-  cat "$primary/.git/worktrees/$case_number-linked/wt-post-start/postgres" 2>/dev/null || printf 'none\n'
+  cat "$FAKE_RECORDS/postgres" 2>/dev/null || printf 'none\n'
 }
 
 run_hook() {
@@ -107,6 +123,15 @@ run_hook names
 assert 'names records create as pending, with the time' \
   grep -qxE 'pending [0-9]+' <<<"$(record)"
 
+# wt stops there, so post-start never runs. With no record, an agent would take
+# the worktree as ready.
+new_case
+status=0
+FAKE_WT_FAIL=1 run_hook names || status=$?
+assert 'names fails when it cannot compute the database names' test "$status" -ne 0
+assert 'names records create as pending even when it fails' \
+  grep -qxE 'pending [0-9]+' <<<"$(record)"
+
 new_case
 run_hook names
 status=0
@@ -117,6 +142,19 @@ assert 'create sends no notification when it succeeds' test ! -s "$FAKE_HERDR_CA
 assert 'create fetches deps, then sets up the dev and test databases' \
   test "$(cat "$FAKE_MIX_CALLS")" = "$(printf '%s\n' 'unset deps.get' \
     'unset ecto.setup' 'test ecto.create' 'test ecto.migrate')"
+
+# A hand-run pre-start does not start post-start, so nothing would follow a
+# new pending record.
+run_hook names
+assert 'names leaves the record of a finished setup alone' test "$(record)" = ok
+
+# A drop that fails keeps the worktree, but its databases may be gone.
+status=0
+FAKE_MIX_FAIL=ecto.drop run_hook drop || status=$?
+assert 'drop fails when a database cannot be dropped' test "$status" -eq 1
+assert 'drop records that the databases were dropped' test "$(record)" = dropped
+run_hook create
+assert 'create after a stopped drop records ok' test "$(record)" = ok
 
 new_case
 run_hook names
@@ -140,6 +178,15 @@ for problem in down stopped mute; do
   [ "$problem" = mute ] ||
     assert "create sends no notification with Herdr $problem" test ! -s "$FAKE_HERDR_CALLS"
 done
+
+new_case
+run_hook names
+status=0
+FAKE_MIX_BREAK=ecto.setup run_hook create || status=$?
+assert 'create keeps its own exit status when the record cannot be written' \
+  test "$status" -eq 1
+assert 'create sends a notification when the record cannot be written' \
+  grep -qF 'Worktree setup failed: feature-x' "$FAKE_HERDR_CALLS"
 
 # Wait, at most five seconds, for a background create to mark itself running.
 await_running() {
