@@ -55,7 +55,7 @@ Before you apply anything from either review, note the branch's `HEAD` SHA as th
 
 Apply what it recommends. Findings arrive as a numbered decision list, and that skill's contract governs how the user's reply is read.
 
-Once those changes are applied, run `code-review` yourself through the Skill tool. It hunts correctness bugs, which `diff-review` targets only for races between two people, or a person and a background job. Running it here means its fixes land before Copilot and the reviewer see the diff. It runs after the `diff-review` changes so that it reviews the code that will ship, those changes included.
+Once those changes are applied, run `code-review` yourself through the Skill tool. It hunts correctness bugs, which `diff-review` targets only for races between two people, or a person and a background job, and for the few mistakes in its miss baseline. Running it here means its fixes land before Copilot and the reviewer see the diff. It runs after the `diff-review` changes so that it reviews the code that will ship, those changes included.
 
 Pass `high origin/main...HEAD`: `high` is the effort level, and the range is the target. Never pass a bare branch name: `high main` reviews main's own code and never sees this branch. Never pass `max` or `ultra` unless the user asks: those levels start many reviewer subagents and cost the most. Leave out `--fix` and `--comment`. Present its findings as a decision list, and apply them the same way as `diff-review`'s.
 
