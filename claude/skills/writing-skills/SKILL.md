@@ -1,8 +1,7 @@
 ---
 name: writing-skills
-description: Reference for writing skills and other documents agents read, with the vocabulary and principles that make them predictable.
+description: Reference for writing skills and other documents agents read. Use when creating, editing, or reviewing a skill, a CLAUDE.md, or an AGENTS.md, and when another skill needs such a change reviewed.
 license: MIT
-disable-model-invocation: true
 metadata:
   forked-from: https://github.com/mattpocock/skills
   forked-skill: writing-great-skills

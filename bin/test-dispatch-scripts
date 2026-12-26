@@ -366,6 +366,13 @@ echo '{"result":{"agents":[]}}' >"$fake/agents.json"
 pr_view 15 patch-1 outsider OPEN true https://github.com/acme/app/pull/15
 check "a fork PR is refused" "refuse" "$(preflight_pr 15 .verdict)"
 
+# Dispatch types the branch into shell commands, and git allows these names.
+# shellcheck disable=SC2016 # The literal $( is the point of this case.
+for unsafe in 'fix$(id)' "a';id;'b" 'a`id`'; do
+  pr_view 22 "$unsafe" teammate OPEN false https://github.com/acme/app/pull/22
+  check "a PR on branch $unsafe is refused" "refuse" "$(preflight_pr 22 .verdict)"
+done
+
 # gh pr view opens a URL from any repo, so the URL must name this one.
 pr_view 16 released-z me OPEN false https://github.com/other/lib/pull/16
 check "a PR from another repo is refused" "refuse" "$(preflight_pr https://github.com/other/lib/pull/16 .verdict)"
