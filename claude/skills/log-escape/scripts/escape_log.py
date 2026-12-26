@@ -154,7 +154,8 @@ def occurrences(escapes, pattern):
             if escape["caught_by"] != "after-merge":
                 key = (escape["repo"], escape["pr"])
             elif "/issues/" in escape["link"]:
-                key = escape["link"]
+                # A link to one of its comments is still the same issue.
+                key = re.split("[?#]", escape["link"])[0]
             else:
                 # One commit can fix several bugs.
                 key = (escape["link"], escape["summary"])

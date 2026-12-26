@@ -34,7 +34,7 @@ Give it the list of struggles from step 1, and the brief: "For each struggle, re
 
 Past sessions add weight. A struggle seen in several sessions is a pattern, whether or not the primary session shows it, and a pattern raises its severity.
 
-Then read the escape log with `~/.claude/skills/log-escape/scripts/escape_log.py patterns --repo <owner/name>`. It holds the defects that got past the pre-PR review, and it goes back further than these sessions do. The result shows each pattern seen in this repo, with its escapes from every repo, because a pattern can spread across small projects. Leave out a pattern whose `verdict` is `logged` and whose `Check` or `Declined` is set, because the user has already answered it. When the log is not on this machine, say so and go on.
+Then read the escape log with `~/.claude/skills/log-escape/scripts/escape_log.py patterns --repo <owner/name>`. It holds the defects that got past the pre-PR review, and it goes back further than these sessions do. The result shows each pattern seen in this repo, with its escapes from every repo, because a pattern can spread across small projects. A pattern becomes a candidate on its own only when its `verdict` is `propose` or `check-failed`. One that reads `logged` has recurred too little, or the user has already answered it, so use it only as evidence for a struggle from these sessions. When the log is not on this machine, say so and go on.
 
 The step is done when the sub-agent's report is back, the log is read, and each recurrence is attached to its struggle.
 

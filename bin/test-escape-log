@@ -228,7 +228,8 @@ def test_each_bug_found_after_merge_counts_once(log):
     # One pull request can bring in several bugs, and one commit can fix them.
     assert bug(log, "Lost vote", "https://github.com/zorn/flick/issues/1", "--pr", "7")["occurrences"] == 1
     assert bug(log, "Lost name", "https://github.com/zorn/flick/issues/2", "--pr", "7")["occurrences"] == 2
-    assert bug(log, "Name is lost", "https://github.com/zorn/flick/issues/2")["occurrences"] == 2
+    for suffix in ("", "#issuecomment-5", "?notification_referrer_id=1"):
+        assert bug(log, "Name is lost", f"https://github.com/zorn/flick/issues/2{suffix}")["occurrences"] == 2
     assert bug(log, "Old slug")["occurrences"] == 3
     assert bug(log, "Old title")["occurrences"] == 4
 
