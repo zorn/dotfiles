@@ -35,7 +35,7 @@ List the patterns first, with `~/.claude/skills/log-escape/scripts/escape_log.py
 - `--fix-commit` marks code that came from a commit that fixed an earlier review finding.
 - `--date` is the day the escape was caught. It defaults to today.
 
-When the script fails, run the same command again. It logs each link once. After a second failure, stop and give the user the error.
+When the script fails, run the same command again. It does not log the same comment or bug twice. After a second failure, stop and give the user the error.
 
 This step is done when every escape has a printed result.
 

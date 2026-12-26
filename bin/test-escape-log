@@ -10,9 +10,11 @@ import json
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -22,15 +24,20 @@ SCRIPT = (
     / "claude/skills/log-escape/scripts/escape_log.py"
 )
 
+GIT_REPO_VARS = subprocess.run(["git", "rev-parse", "--local-env-vars"], check=True,
+                               capture_output=True, text=True).stdout.split()
+
 
 class Log:
     """A cloned log with a local remote, driven only through the script."""
 
     def __init__(self, root):
         self.remote, self.dir = root / "remote.git", root / "review-log"
+        # An inherited GIT_DIR would point every git call here at a real repo.
+        inherited = {k: v for k, v in os.environ.items() if k not in GIT_REPO_VARS}
         # The machine's own git config could sign commits or add hooks.
         self.env = {
-            **os.environ, "REVIEW_LOG_DIR": str(self.dir),
+            **inherited, "REVIEW_LOG_DIR": str(self.dir),
             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
             **{f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER")
                for what, value in (("NAME", "t"), ("EMAIL", "t@example.com"))},
@@ -246,14 +253,6 @@ def test_a_replaced_check_is_shown(log):
     assert log.ok("check", "swallowed-failure", "a test")["replaced"] == "a Credo rule"
 
 
-def test_repeating_an_answer_succeeds(log):
-    for pr in (1, 2, 3, 4):
-        log.add(pr, pr)
-    for command in ("decline", "agree", "check"):
-        for _ in range(2):
-            log.ok(command, "swallowed-failure", "the same words")
-
-
 def test_an_answer_whose_push_failed_can_be_retried(log):
     log.add(1)
     hook = log.hook("pre-receive", "exit 1", log.remote)
@@ -273,24 +272,6 @@ REVIEW_LOG_DIR='{other.dir}' {shlex.join(log.command(*add_args(1)))} >/dev/null"
     assert log.add(2, 2)["occurrences"] == 2
     assert len(log.pushed().splitlines()) == 2
     assert log.add(3, 3)["occurrences"] == 3
-
-
-def test_an_unpushed_commit_is_sent_by_the_next_run(log):
-    # What a run killed between its commit and its push leaves behind.
-    log.add(1)
-    log.git("push", "-q", "-f", "origin", "HEAD~1:main")
-    log.git("fetch", "-q")
-    assert log.add(1)["recorded"] is False
-    assert len(log.pushed().splitlines()) == 1
-
-
-def test_a_rebase_in_progress_is_left_alone(log):
-    log.add(1)
-    log.env["GIT_SEQUENCE_EDITOR"] = "sed -i.bak s/^pick/edit/"
-    log.git("rebase", "-q", "-i", "HEAD~1")
-    result = log.run(*add_args(2, 2))
-    assert result.returncode == 1 and "not on a branch" in result.stderr, result
-    assert (log.dir / ".git/rebase-merge").is_dir()
 
 
 def test_agents_logging_at_once_lose_nothing(log):
@@ -320,23 +301,6 @@ def test_a_failed_push_is_undone_and_can_be_retried(log):
     assert len(log.pushed().splitlines()) == 1
 
 
-def test_a_failed_commit_leaves_the_log_clean(log):
-    log.add(1)
-    hook = log.hook("pre-commit", "exit 1")
-    assert log.run(*add_args(2, 2)).returncode == 1
-    assert log.git("status", "--porcelain") == ""
-    hook.unlink()
-    assert log.add(2, 2)["occurrences"] == 2
-
-
-def test_uncommitted_edits_are_left_alone(log):
-    log.add(1)
-    (log.dir / "patterns.md").write_text("half-finished edit")
-    result = log.run(*add_args(2, 2))
-    assert result.returncode == 1 and "git -C" in result.stderr, result
-    assert (log.dir / "patterns.md").read_text() == "half-finished edit"
-
-
 def test_a_missing_log_says_how_to_get_it(log):
     log.env["REVIEW_LOG_DIR"] = str(log.dir.parent / "nowhere")
     result = log.run(*add_args(1))
@@ -352,6 +316,90 @@ def test_bad_values_are_refused(log):
     args = add_args(1)
     del args[args.index("--pr"):args.index("--pr") + 2]
     assert log.run(*args).returncode == 2, "a review comment needs its pull request"
+
+
+def test_repeating_an_answer_succeeds(log):
+    for pr in (1, 2, 3, 4):
+        log.add(pr, pr)
+    log.ok("agree", "swallowed-failure", "a test")
+    log.ok("agree", "swallowed-failure", "a test")
+    log.ok("check", "swallowed-failure", "a test")
+    log.ok("check", "swallowed-failure", "a test")
+    log.add(5, 5)
+    log.ok("decline", "swallowed-failure", "too noisy")
+    log.ok("decline", "swallowed-failure", "too noisy")
+
+
+def test_declining_again_for_the_same_reason_waits_again(log):
+    for pr in range(1, 9):
+        log.add(pr, pr)
+        if pr in (4, 8):
+            log.ok("decline", "swallowed-failure", "too noisy")
+    assert log.add(9, 9)["verdict"] == "logged"
+
+
+def test_a_late_agreement_is_refused(log):
+    log.add(1)
+    log.ok("check", "swallowed-failure", "a Credo rule")
+    result = log.run("agree", "swallowed-failure", "a Credo rule")
+    assert result.returncode == 1 and "no open proposal" in result.stderr, result
+    assert log.add(2, 2)["verdict"] == "check-failed"
+
+
+def test_bugs_found_after_merge_can_share_a_link(log):
+    def bug(pattern):
+        return log.ok("add", "--repo", "zorn/flick", "--caught-by", "after-merge", "--pattern", pattern,
+                      "--description", "A mistake", "--summary", "A bug",
+                      "--link", "https://github.com/zorn/flick/commit/abc123")
+    assert [bug(p)["recorded"] for p in ("stale-read", "off-by-one", "stale-read")] == [True, True, False]
+
+
+def test_an_inherited_git_dir_is_ignored(log):
+    other = log.clone()
+    before = other.git("rev-parse", "HEAD")
+    result = subprocess.run(log.command(*add_args(1)), capture_output=True, text=True,
+                            env={**log.env, "GIT_DIR": str(other.dir / ".git")})
+    assert result.returncode == 0, result.stderr
+    assert other.git("rev-parse", "HEAD") == before
+    assert (log.dir / "escapes.jsonl").read_text() == log.pushed()
+
+
+def test_local_work_in_the_log_neither_blocks_nor_is_lost(log):
+    log.add(1)
+    (log.dir / "patterns.md").write_text("half-finished edit")
+    log.add(2, 2, pattern="stale-read")
+    assert (log.dir / "patterns.md").read_text() == "half-finished edit"
+    log.git("commit", "-q", "-a", "-m", "unpushed")
+    mine = log.git("rev-parse", "HEAD")
+    result = log.run(*add_args(3, 3))
+    assert result.returncode == 0 and "out of date" in result.stderr, result
+    assert log.git("rev-parse", "HEAD") == mine
+    assert len(log.pushed().splitlines()) == 3
+
+
+def test_a_rebase_in_progress_is_left_alone(log):
+    log.add(1)
+    log.env["GIT_SEQUENCE_EDITOR"] = "sed -i.bak s/^pick/edit/"
+    log.git("rebase", "-q", "-i", "HEAD~1")
+    head = log.git("rev-parse", "HEAD")
+    log.add(2, 2)
+    assert log.git("rev-parse", "HEAD") == head
+    assert (log.dir / ".git/rebase-merge").is_dir()
+
+
+def test_a_killed_run_does_not_block_the_next(log):
+    log.hook("pre-push", "touch pushing; sleep 30")
+    run = subprocess.Popen(log.command(*add_args(1)), env=log.env, start_new_session=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    deadline = time.monotonic() + 20
+    while not (log.dir / "pushing").exists():
+        assert time.monotonic() < deadline, "the run never reached its push"
+        time.sleep(0.02)
+    os.killpg(run.pid, signal.SIGKILL)
+    run.wait()
+    (log.dir / ".git/hooks/pre-push").unlink()
+    log.clone().add(2, 2)
+    assert log.add(1)["occurrences"] == 2
 
 
 def run_case(case, template):

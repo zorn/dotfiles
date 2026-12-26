@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Record an escape in the review log, and say whether its pattern needs a check.
 
-The log is a git repo holding two files. This script writes both, then commits
-and pushes, so no agent edits them or counts by hand:
+The log is a git repo holding two files. This script changes both and pushes, so
+no agent edits them or counts by hand:
 
     escapes.jsonl  one JSON object per escape
     patterns.md    one table row per pattern
@@ -14,6 +14,7 @@ import argparse
 import contextlib
 import datetime
 import fcntl
+import functools
 import json
 import os
 import re
@@ -33,10 +34,19 @@ LOCK_SECONDS = 120
 PUSH_ATTEMPTS = 3
 
 
-def git(*args):
+def git(*args, **kwargs):
     # Prompts are off and time is capped, because a hung git holds the lock.
     return subprocess.run(["git", "-C", str(LOG_DIR), *args], check=True, capture_output=True,
-                          text=True, timeout=60, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}).stdout
+                          text=True, timeout=60, env=git_env(), **kwargs).stdout
+
+
+@functools.cache
+def git_env():
+    """The environment without variables, such as GIT_DIR, that name another repo."""
+    names = subprocess.run(["git", "rev-parse", "--local-env-vars"], check=True,
+                           capture_output=True, text=True).stdout.split()
+    kept = {name: value for name, value in os.environ.items() if name not in names}
+    return {**kept, "GIT_TERMINAL_PROMPT": "0"}
 
 
 @contextlib.contextmanager
@@ -58,63 +68,69 @@ def locked_log():
         yield
 
 
-def changed():
-    return git("status", "--porcelain", "--untracked-files=no")
-
-
 def update(change):
-    """Apply a change to the latest log and push it, or leave the log as it was.
+    """Apply a change to the log on the remote, then bring the local copy up to date.
 
-    A failed push undoes the commit. A commit left behind would conflict with
-    entries from another machine, and block every later run.
+    The commit is built and pushed without touching the local branch, index, or
+    files. A run that fails or is killed leaves nothing there to clean up.
     """
-    if not git("branch", "--show-current"):
-        sys.exit(f"{LOG_DIR} is not on a branch, so a rebase may be in progress. Nothing was logged.")
-    if changed():
-        sys.exit(f"{LOG_DIR} has uncommitted changes, from a hand edit or a run that was killed. "
-                 f"Nothing was logged. Read them with: git -C {LOG_DIR} diff HEAD\n"
-                 f"To discard them: git -C {LOG_DIR} restore --staged --worktree {ESCAPES} {PATTERNS}")
     for attempts_left in reversed(range(PUSH_ATTEMPTS)):
-        git("pull", "-q", "--ff-only")
-        if git("rev-list", "@{upstream}..HEAD"):
-            # An earlier run was killed between its commit and its push.
-            git("push", "-q")
-        message, result = change()
-        if not changed():
-            return result
+        git("fetch", "-q", "origin", "main")
+        base = git("rev-parse", "origin/main").strip()
+        escapes = [json.loads(line) for line in git("show", f"{base}:{ESCAPES}").splitlines()]
+        patterns = parse_patterns(git("show", f"{base}:{PATTERNS}"))
+        message, result = change(escapes, patterns)
+        if message is None:
+            break
+        commit = build_commit(base, message, {
+            ESCAPES: "".join(json.dumps(escape) + "\n" for escape in escapes),
+            PATTERNS: format_patterns(patterns),
+        })
         try:
-            git("commit", "-q", "-m", message, "--", ESCAPES, PATTERNS)
-        except subprocess.SubprocessError:
-            git("restore", "--staged", "--worktree", "--", ESCAPES, PATTERNS)
-            raise
-        try:
-            git("push", "-q")
-            return result
-        except subprocess.SubprocessError:
-            # Unlike --hard, --keep refuses to touch an uncommitted edit.
-            git("reset", "-q", "--keep", "HEAD~1")
+            git("push", "-q", "origin", f"{commit}:refs/heads/main")
+            break
+        except subprocess.CalledProcessError:
+            # Another machine may have pushed first, so start again from its log.
             if not attempts_left:
                 raise
+    refresh_local_copy()
+    return result
 
 
-def read_escapes():
-    return [json.loads(line) for line in (LOG_DIR / ESCAPES).read_text().splitlines()]
+def build_commit(base, message, files):
+    entries = git("ls-tree", base).splitlines()
+    kept = [entry for entry in entries if entry.split("\t")[1] not in files]
+    for name, text in files.items():
+        blob = git("hash-object", "-w", "--stdin", input=text).strip()
+        kept.append(f"100644 blob {blob}\t{name}")
+    tree = git("mktree", input="\n".join(kept) + "\n").strip()
+    return git("commit-tree", tree, "-p", base, "-m", message).strip()
 
 
-def read_patterns():
+def refresh_local_copy():
+    try:
+        # During a rebase HEAD is detached, and a merge would move it.
+        if git("branch", "--show-current").strip() == "main":
+            git("merge", "-q", "--ff-only", "origin/main")
+            return
+    except subprocess.SubprocessError:
+        pass
+    print(f"The log on GitHub is current, but {LOG_DIR} is out of date, "
+          "because it holds local work.", file=sys.stderr)
+
+
+def parse_patterns(text):
     """The table's rows by pattern name, each a dict keyed by column."""
-    lines = (LOG_DIR / PATTERNS).read_text().splitlines()
     rows = [[cell.strip() for cell in line.strip("|").split("|")]
-            for line in lines if line.startswith("|")]
+            for line in text.splitlines() if line.startswith("|")]
     # The first two rows are the header and its rule.
     return {row[0]: dict(zip(COLUMNS, row)) for row in rows[2:]}
 
 
-def write_patterns(patterns):
+def format_patterns(patterns):
     rows = [COLUMNS, ["---"] * len(COLUMNS)]
     rows += [[row[column] for column in COLUMNS] for _, row in sorted(patterns.items())]
-    (LOG_DIR / PATTERNS).write_text(
-        "# Patterns\n\n" + "".join("| " + " | ".join(row) + " |\n" for row in rows))
+    return "# Patterns\n\n" + "".join("| " + " | ".join(row) + " |\n" for row in rows)
 
 
 def cell(text):
@@ -154,10 +170,11 @@ def report(escapes, row, **extra):
     }
 
 
-def add(args):
-    escapes, patterns = read_escapes(), read_patterns()
+def add(args, escapes, patterns):
     for escape in escapes:
-        if escape["link"] == args.link:
+        # One fixing commit can cover several bugs. A review comment is one escape.
+        same_kind = args.caught_by != "after-merge" or escape["pattern"] == args.pattern
+        if escape["link"] == args.link and same_kind:
             return None, report(escapes, patterns[escape["pattern"]], recorded=False)
     extra = {"recorded": True}
     if args.pattern not in patterns:
@@ -174,23 +191,24 @@ def add(args):
         "pattern": args.pattern, "summary": args.summary, "link": args.link,
         "fix_commit": args.fix_commit,
     })
-    (LOG_DIR / ESCAPES).write_text("".join(json.dumps(e) + "\n" for e in escapes))
-    write_patterns(patterns)
     return f"Log {args.pattern} in {args.repo}", report(escapes, patterns[args.pattern], **extra)
 
 
-def record_answer(args):
+def record_answer(args, escapes, patterns):
     """Record that a check was agreed or has shipped, or that a proposal was declined."""
-    escapes, patterns = read_escapes(), read_patterns()
     if args.pattern not in patterns:
         sys.exit(f"{args.pattern} is not a pattern in the log")
     row, text = patterns[args.pattern], cell(args.text)
     count, extra = len(occurrences(escapes, args.pattern)), {}
+    current = verdict(row, count)
+    repeated = {"agree": current == "check-pending" and row["Check"] == text,
+                "decline": current == "logged" and row["Declined"] == text}
+    if repeated.get(args.command):
+        return None, report(escapes, row)
+    # A check can ship without a proposal, so only the other two need one open.
+    if args.command != "check" and current not in ("propose", "check-failed"):
+        sys.exit(f"{args.pattern} has no open proposal to {args.command}. Its row now reads: {row}")
     if args.command == "decline":
-        if row["Declined"] == text:
-            return None, report(escapes, row)
-        if verdict(row, count) not in ("propose", "check-failed"):
-            sys.exit(f"{args.pattern} has no open proposal to decline. Its row now reads: {row}")
         row |= {"Declined": text, "Declined at": str(count)}
     else:
         if row["Check"] not in ("", text):
@@ -198,13 +216,11 @@ def record_answer(args):
         shipped = args.command == "check"
         row |= {"Check": text, "Checked at": str(count) if shipped else "",
                 "Declined": "", "Declined at": ""}
-    write_patterns(patterns)
     return f"Record {args.command} for {args.pattern}", report(escapes, row, **extra)
 
 
-def list_patterns(_args):
-    escapes = read_escapes()
-    return None, [report(escapes, row) for row in read_patterns().values()]
+def list_patterns(_args, escapes, patterns):
+    return None, [report(escapes, row) for row in patterns.values()]
 
 
 def matching(pattern, example):
@@ -251,10 +267,10 @@ def main():
     args = parse_args()
     try:
         with locked_log():
-            result = update(lambda: args.run(args))
+            result = update(functools.partial(args.run, args))
     except subprocess.SubprocessError as error:
         detail = (getattr(error, "stderr", None) or str(error)).strip()
-        sys.exit(f"{detail}\nThe log may not be saved. Run the same command again.")
+        sys.exit(f"{detail}\nThe log may not have been updated. Run the same command again.")
     print(json.dumps(result, indent=2))
 
 
