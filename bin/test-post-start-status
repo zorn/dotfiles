@@ -142,6 +142,11 @@ assert_says 'session start tells the agent not to repair the setup' \
   'Do not try to repair the setup yourself.'
 # shellcheck disable=SC2016
 assert_says 'session start names the command that reruns setup' 'they can run `wt hook post-start`'
+# `wt hook post-start` runs in the background, so a refusal to run without the
+# names shows only in the log.
+# shellcheck disable=SC2016
+assert_says 'session start says when to rerun pre-start first' \
+  'must run `wt hook pre-start` first'
 assert_says 'session start reports the finished step beside a failed one' \
   'other post-start succeeded'
 

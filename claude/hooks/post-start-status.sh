@@ -63,7 +63,8 @@ stop_advice() {
   printf 'Do not try to repair the setup yourself.\n'
   printf '`wt config state logs get` lists the post-start log. Once the user fixes\n'
   printf 'the cause, they can run `wt hook post-start` in the worktree. That reruns\n'
-  printf 'setup and updates this report.\n'
+  printf 'setup and updates this report. Only when .env.worktree has no database\n'
+  printf 'names, they must run `wt hook pre-start` first.\n'
 }
 
 report_ended() {
