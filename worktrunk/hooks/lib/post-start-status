@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+#
+# Record how a hook's post-start step went, where an agent in the worktree can
+# read it. A hook sources this file.
+#
+# wt runs post-start in the background. Without this record, a failure shows
+# only in the hook log, and the worktree looks ready when it is not.
+# claude/hooks/post-start-status.sh reads the record at the start of each
+# Claude Code session. Each hook has its own file, so two hooks never
+# overwrite each other. The git directory is never committed, and it goes
+# away with the worktree.
+#
+# A record is one line: `pending <epoch seconds>` from pre-start,
+# `running <epoch seconds>` while post-start works, then `ok` or
+# `failed <exit status>`. The times let the reader give up on a step that
+# never started, or that died without its exit trap.
+
+# Write a temporary file, then rename it over the record. A reader then never
+# sees the record empty or half written.
+post_start_write() {
+  local file
+  file="$(git rev-parse --absolute-git-dir)/wt-post-start/$1"
+  mkdir -p "${file%/*}"
+  printf '%s\n' "$2" >"$file.tmp.$$"
+  mv -f "$file.tmp.$$" "$file"
+}
+
+# Call from the hook's pre-start step. wt waits for pre-start, so the record
+# exists before any agent starts in the worktree. An agent that finds no
+# record takes the worktree as ready.
+post_start_pending() {
+  post_start_write "$1" "pending $(date +%s)"
+}
+
+# Call first in the hook's post-start step.
+post_start_begin() {
+  post_start_name="$1"
+  post_start_write "$1" "running $(date +%s)"
+  # After a fatal signal, bash runs the EXIT trap with status 0. These traps
+  # exit with the shell's own signal status, so the record says failed.
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap post_start_finish EXIT
+}
+
+post_start_finish() {
+  local status=$?
+  if [ "$status" -eq 0 ]; then
+    post_start_write "$post_start_name" ok
+  else
+    post_start_write "$post_start_name" "failed $status"
+    post_start_notify "$status"
+  fi
+  exit "$status"
+}
+
+# Best-effort. Without a Herdr server, no one sees the notification, and the
+# record still tells the agent. The hook runs under set -e, so each command
+# that can fail returns early. Otherwise its status would replace the hook's.
+post_start_notify() {
+  local server branch logs
+  command -v herdr >/dev/null || return 0
+  # Captured, not piped into `grep -q`, for the reason hooks/herdr gives.
+  server="$(herdr status 2>/dev/null)" || return 0
+  [[ "$server" == *"status: running"* ]] || return 0
+  branch="$(git symbolic-ref --short -q HEAD || git rev-parse --short HEAD)" || return 0
+  logs="$(git rev-parse --path-format=absolute --git-common-dir)/wt/logs" || return 0
+  herdr notification show "Worktree setup failed: $branch" \
+    --body "$post_start_name post-start exited $1. Its log is in $logs." \
+    --sound request >/dev/null 2>&1 || true
+}

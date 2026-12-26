@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+#
+# Run claude/hooks/post-start-status.sh against throwaway git repos whose
+# post-start records are written by hand, and check what it tells the agent.
+#
+# Its mistakes are quiet. A missed failure sends an agent to debug tests
+# against databases that were never set up. A missed "running" sends it to
+# run them before the databases exist. And a hook that prints in every repo
+# without a record fills every session's context with noise.
+
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+hook="$repo_root/claude/hooks/post-start-status.sh"
+
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
+
+failed=0
+case_number=0
+
+new_repo() {
+  case_number=$((case_number + 1))
+  repo="$scratch/$case_number"
+  git init -q "$repo"
+}
+
+# Write a record as worktrunk/hooks/lib/post-start-status does: a temporary
+# file renamed into place, so the reader never sees it half written.
+record() {
+  mkdir -p "$repo/.git/wt-post-start"
+  printf '%s\n' "$2" >"$repo/.git/wt-post-start/$1.tmp.1"
+  mv -f "$repo/.git/wt-post-start/$1.tmp.1" "$repo/.git/wt-post-start/$1"
+}
+
+seconds_ago() {
+  printf '%s\n' "$(($(date +%s) - $1))"
+}
+
+run_hook() {
+  (cd "$repo" && "$hook" "$@")
+}
+
+assert() {
+  local label="$1"
+  shift
+  if "$@"; then
+    printf '  pass  %s\n' "$label"
+  else
+    printf '  FAIL  %s\n' "$label"
+    failed=1
+  fi
+}
+
+assert_says() {
+  assert "$1" grep -qF "$2" <<<"$output"
+}
+
+# SessionStart runs in every session, in every directory.
+mkdir -p "$scratch/plain"
+status=0
+output="$(cd "$scratch/plain" && "$hook")" || status=$?
+assert 'session start is silent outside a git repo' test "$status$output" = 0
+
+new_repo
+status=0
+output="$(run_hook)" || status=$?
+assert 'session start is silent with no records' test "$status$output" = 0
+
+new_repo
+record postgres ok
+output="$(run_hook)" || true
+assert 'session start says setup finished when the step succeeded' \
+  test "$output" = 'Worktree setup finished: postgres post-start succeeded.'
+
+new_repo
+record postgres "running $(seconds_ago 0)"
+output="$(run_hook)" || true
+assert_says 'session start names a running step' 'still running in the background (postgres post-start)'
+assert_says 'session start names the wait command' 'post-start-status.sh --wait'
+# The Bash tool's two-minute default would kill a nine-minute wait, and its
+# ten-minute maximum must still cover the wait.
+assert_says 'session start asks for a Bash timeout past the wait limit, within the tool maximum' \
+  'timeout of 600000 ms'
+
+# A repo's own pre-start steps can run for minutes after `names` writes
+# pending. Past the limit, post-start never followed.
+new_repo
+record postgres "pending $(seconds_ago 300)"
+output="$(run_hook)" || true
+assert_says 'session start reports a step behind a slow pre-start as running' 'still running'
+new_repo
+record postgres "pending $(seconds_ago 600)"
+output="$(run_hook)" || true
+assert_says 'session start reports a step pending past the limit as never started' \
+  'postgres post-start did not start'
+
+# A SIGKILL or a crash skips the exit trap and leaves the record at running.
+new_repo
+record postgres "running $(seconds_ago 600)"
+output="$(run_hook)" || true
+assert_says 'session start reports a step running past the limit as stopped' \
+  'postgres post-start has no outcome after 9 minutes'
+
+new_repo
+record postgres bogus
+output="$(run_hook)" || true
+assert_says 'session start reports an unrecognized record as having no outcome' 'no outcome'
+
+# Two hooks side by side: the failure must not hide.
+new_repo
+record other ok
+record postgres 'failed 1'
+output="$(run_hook)" || true
+assert_says 'session start names a failed step and its exit status' 'postgres post-start exited 1'
+assert_says 'session start tells the agent not to repair the setup' \
+  'Do not try to repair the setup yourself.'
+assert_says 'session start reports the finished step beside a failed one' \
+  'other post-start succeeded'
+
+# Run --wait with a limit in seconds, keeping its output, status, and time.
+run_wait() {
+  local started=$SECONDS
+  status=0
+  output="$(POST_START_WAIT_SECONDS="$1" run_hook --wait)" || status=$?
+  elapsed=$((SECONDS - started))
+}
+
+new_repo
+record postgres ok
+run_wait 30
+assert 'wait succeeds when the step succeeded' test "$status" -eq 0
+
+new_repo
+record other ok
+record postgres 'failed 1'
+run_wait 30
+assert 'wait fails when one of two steps failed' test "$status" -eq 1
+assert_says 'wait names the failed step' 'postgres post-start exited 1'
+
+new_repo
+record postgres "running $(seconds_ago 60)"
+run_wait 30
+assert 'wait fails for a step running past the limit' test "$status" -eq 1
+assert 'wait does not poll a step running past the limit' test "$elapsed" -lt 5
+
+# The record changes while wait polls, as when create finishes mid-session.
+# The generous limit means a slow machine cannot turn this into a timeout.
+new_repo
+record postgres "pending $(seconds_ago 0)"
+(sleep 1 && record postgres "running $(seconds_ago 0)" && sleep 1 && record postgres ok) &
+run_wait 30
+wait
+assert 'wait returns once a pending step runs and succeeds' test "$status" -eq 0
+
+# A step that starts late is inside its own limit when the wait reaches its
+# own. A record from the future stands in for one, so the case is quick.
+new_repo
+record postgres "running $(seconds_ago -60)"
+run_wait 1
+assert 'wait fails when a step outlasts the wait' test "$status" -eq 1
+assert_says 'wait says the step is still running' 'postgres post-start is still running'
+
+# A writer killed before its first rename leaves only its temporary file.
+new_repo
+mkdir -p "$repo/.git/wt-post-start"
+printf 'pending' >"$repo/.git/wt-post-start/postgres.tmp.1"
+run_wait 30
+assert 'wait ignores a leftover temporary file' test "$status$output" = 0
+
+new_repo
+record postgres ok
+status=0
+run_hook --bogus 2>/dev/null || status=$?
+assert 'an unknown argument is a usage error' test "$status" -eq 64
+
+exit "$failed"
