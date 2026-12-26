@@ -34,11 +34,13 @@ Give it the list of struggles from step 1, and the brief: "For each struggle, re
 
 Past sessions add weight. A struggle seen in several sessions is a pattern, whether or not the primary session shows it, and a pattern raises its severity.
 
-The step is done when the sub-agent's report is back and each recurrence is attached to its struggle.
+Then read the escape log with `~/.claude/skills/log-escape/scripts/escape_log.py patterns --repo <owner/name>`. It holds the defects that got past the pre-PR review, and it goes back further than these sessions do. The result shows each pattern seen in this repo, with its escapes from every repo, because a pattern can spread across small projects. A pattern becomes a candidate on its own only when its `verdict` is `propose` or `check-failed`. One that reads `logged` has recurred too little, or the user has already answered it, so use it only as evidence for a struggle from these sessions. When the log is not on this machine, say so and go on.
+
+The step is done when the sub-agent's report is back, the log is read, and each recurrence is attached to its struggle.
 
 ### 3. Find candidates
 
-Look for candidates in these categories. Every candidate must point back to a specific moment in a session. A candidate you cannot trace to one is generic advice — drop it.
+Look for candidates in these categories. Every candidate must point back to a specific moment in a session, or to an entry in the escape log. A candidate you cannot trace to one is generic advice — drop it.
 
 - **Navigation**: how easy was it for the agent to find the right files? Are there hidden dependencies between files? Would a **context pointer** make it easier? _Use when_ the session took a long time to find a piece of information.
 - **Automated checks**: are there automated checks that could catch errors the agent made? Linting, typing, tests, filesystem linters? Read the repo's own check command first (its build-tool `lint`/`check` scripts, its CI workflow), so a check that already exists but sits unwired or silently broken is the finding, not a reinvention. A repo with no **guardrail** (no pre-commit hook and no CI job running its lint/typecheck/test command) is itself a finding: an un-linted repo is a standing missed opportunity, not a neutral default. Cite the moment the agent finished work that no check ever ran against. _Use when_ the agent made a mistake an automated check could have caught, or the repo has no guardrail at all.
@@ -63,7 +65,7 @@ Memory is the exception: it lives in `~/.claude/projects/<slug>/memory/`, where 
 
 Present the candidates as a decision list in the global instructions' format, most severe first. Severity is the cost to future runs: a repeated struggle outranks a one-off, and a mistake that shipped outranks one that got caught. A Keep is a struggle you surfaced but would not change the environment for. Under each claim, cite the moment it came from, its scope, and the concrete change.
 
-The run ends at the list. The user's reply decides which candidates get built.
+The run ends at the list. The user's reply decides which candidates get built. Record the reply to a candidate that came from the escape log as step 3 of `log-escape` says.
 
 ## Reference
 

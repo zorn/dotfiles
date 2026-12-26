@@ -83,7 +83,7 @@ done
 run_check skills
 assert 'a named section passes' exited 0
 assert 'a named section runs nothing else' \
-  test "$(grep '^==>' "$out" | grep -cvE '^==> (check-skills|test-mix-lock-parser):')" -eq 0
+  test "$(grep '^==>' "$out" | grep -cvE '^==> (check-skills|test-mix-lock-parser|test-escape-log):')" -eq 0
 assert 'a named section runs' grep -q '^==> check-skills' "$out"
 
 run_check skils

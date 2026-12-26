@@ -1,0 +1,478 @@
+#!/usr/bin/env python3
+"""Run log-escape's script against a throwaway log and check what it records.
+
+The script's mistakes are quiet: an escape it drops, or counts wrongly, is a
+pattern that nobody is ever asked about. Each case gets its own clone of a
+local bare repo, so nothing here reaches GitHub.
+"""
+
+import datetime
+import json
+import os
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+SCRIPT = (
+    Path(__file__).resolve().parent.parent
+    / "claude/skills/log-escape/scripts/escape_log.py"
+)
+
+GIT_REPO_VARS = subprocess.run(["git", "rev-parse", "--local-env-vars"], check=True,
+                               capture_output=True, text=True).stdout.split()
+
+
+class Log:
+    """A cloned log with a local remote."""
+
+    def __init__(self, root):
+        self.remote, self.dir = root / "remote.git", root / "review-log"
+        # An inherited GIT_DIR would point every git call here at a real repo.
+        inherited = {k: v for k, v in os.environ.items() if k not in GIT_REPO_VARS}
+        # The machine's own git config could sign commits or add hooks.
+        self.env = {
+            **inherited, "REVIEW_LOG_DIR": str(self.dir),
+            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
+            **{f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER")
+               for what, value in (("NAME", "t"), ("EMAIL", "t@example.com"))},
+        }
+
+    def build(self):
+        root = self.dir.parent
+        self.git("init", "-q", "--bare", "-b", "main", "remote.git", cwd=root)
+        self.git("clone", "-q", "remote.git", "review-log", cwd=root)
+        # A relative URL still works when the pair is copied for a case.
+        self.git("remote", "set-url", "origin", "../remote.git")
+        self.git("checkout", "-q", "-B", "main")
+        for name in ("escapes.jsonl", "patterns.md"):
+            (self.dir / name).touch()
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "start")
+        self.git("push", "-q", "-u", "origin", "main")
+
+    def git(self, *args, cwd=None):
+        return subprocess.run(["git", *args], cwd=cwd or self.dir, env=self.env, check=True,
+                              capture_output=True, text=True).stdout
+
+    def command(self, *args):
+        return [sys.executable, str(SCRIPT), *args]
+
+    def run(self, *args):
+        return subprocess.run(self.command(*args), env=self.env, capture_output=True, text=True)
+
+    def ok(self, *args):
+        result = self.run(*args)
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    def add(self, *args, extra=(), **kwargs):
+        return self.ok(*add_args(*args, **kwargs), *extra)
+
+    def seed(self, count):
+        """Start from pull requests 1 to count, one escape each, without running the script."""
+        escapes = [{"date": "2026-12-01", "repo": "zorn/flick", "pr": pr, "caught_by": "copilot",
+                    "pattern": "swallowed-failure", "summary": f"Finding {pr}",
+                    "link": f"https://github.com/zorn/flick/pull/{pr}#discussion_r{pr}",
+                    "fix_commit": False} for pr in range(1, count + 1)]
+        self.commit_by_hand({
+            "escapes.jsonl": "".join(json.dumps(escape) + "\n" for escape in escapes),
+            "patterns.md": "| Pattern | Description | Check | Checked at | Declined | Declined at |\n"
+                           "| --- | --- | --- | --- | --- | --- |\n"
+                           "| swallowed-failure | A failed call reads as empty |  |  |  |  |\n",
+        })
+
+    def commit_by_hand(self, files):
+        """Push files as a person would. None deletes the file."""
+        for name, text in files.items():
+            if text is None:
+                (self.dir / name).unlink()
+            else:
+                (self.dir / name).write_text(text)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "by hand")
+        self.git("push", "-q")
+
+    def verdicts(self, *prs):
+        return [self.add(pr, pr)["verdict"] for pr in prs]
+
+    def clone(self):
+        """The same log on another machine."""
+        other = Log.__new__(Log)
+        other.remote, other.dir = self.remote, self.dir.parent / "other"
+        other.env = {**self.env, "REVIEW_LOG_DIR": str(other.dir)}
+        self.git("clone", "-q", str(self.remote), str(other.dir))
+        return other
+
+    def hook(self, name, body, repo=None):
+        path = (repo or self.dir / ".git") / "hooks" / name
+        path.write_text(f"#!/bin/sh\n{body}\n")
+        path.chmod(0o755)
+        return path
+
+    def push_mid_run(self, other, args):
+        """Run a command on another machine once, between this one's fetch and push."""
+        self.hook("pre-push", f"""[ ! -e ran ] || exit 0
+touch ran
+REVIEW_LOG_DIR='{other.dir}' {shlex.join(self.command(*args))} >/dev/null""")
+
+    def pushed(self, name="escapes.jsonl"):
+        return self.git("show", f"main:{name}", cwd=self.remote)
+
+
+def add_args(pr, comment=1, pattern="swallowed-failure", repo="zorn/flick"):
+    return ["add", "--repo", repo, "--pr", str(pr), "--caught-by", "copilot",
+            "--pattern", pattern, "--description", "A failed call reads as an empty answer",
+            "--summary", f"Finding {comment}",
+            "--link", f"https://github.com/{repo}/pull/{pr}#discussion_r{comment}"]
+
+
+def test_an_escape_is_recorded_and_pushed(log):
+    result = log.add(7, extra=["--fix-commit", "--date", "2026-12-01"])
+    assert result["verdict"] == "logged" and result["occurrences"] == 1, result
+    assert json.loads(log.pushed()) == {
+        "date": "2026-12-01", "repo": "zorn/flick", "pr": 7, "caught_by": "copilot",
+        "pattern": "swallowed-failure", "summary": "Finding 1",
+        "link": "https://github.com/zorn/flick/pull/7#discussion_r1", "fix_commit": True,
+    }
+    assert "| swallowed-failure | A failed call reads as an empty answer |" in log.pushed("patterns.md")
+
+
+def test_comments_on_one_pull_request_count_once(log):
+    counts = [log.add(1, comment)["occurrences"] for comment in range(1, 6)]
+    assert counts == [1] * 5, counts
+    assert log.add(1, 9, repo="zorn/dotfiles")["occurrences"] == 2
+
+
+def test_patterns_are_counted_apart(log):
+    for pr in (1, 2, 3):
+        log.add(pr, pr)
+    assert log.add(4, 4, "stale-read")["occurrences"] == 1
+
+
+def test_a_new_pattern_needs_a_description(log):
+    log.add(1)
+    args = add_args(2, 2, "swallowed-failures")
+    del args[args.index("--description"):args.index("--description") + 2]
+    result = log.run(*args)
+    assert result.returncode == 1 and "swallowed-failure:" in result.stderr, result
+    assert len(log.pushed().splitlines()) == 1
+    args[args.index("swallowed-failures")] = "swallowed-failure"
+    assert log.ok(*args)["occurrences"] == 2
+
+
+def test_a_description_cannot_break_the_table(log):
+    args = add_args(1)
+    args[args.index("--description") + 1] = "reads a | b\nas one"
+    log.ok(*args)
+    log.add(2, 2, "stale-read")
+    assert "| swallowed-failure | reads a / b as one |" in log.pushed("patterns.md")
+
+
+def test_a_new_pattern_shows_the_ones_it_could_repeat(log):
+    log.add(1)
+    result = log.add(2, 2, pattern="swallowed-error")
+    assert list(result["other_patterns"]) == ["swallowed-failure"], result
+    args = add_args(3, 3)
+    del args[args.index("--description"):args.index("--description") + 2]
+    assert "other_patterns" not in log.ok(*args)
+
+
+def test_an_empty_repo_or_a_blank_line_reads_as_empty(log):
+    log.commit_by_hand({"patterns.md": None, "escapes.jsonl": None})
+    assert log.ok("patterns") == []
+    assert log.add(1)["occurrences"] == 1
+    log.commit_by_hand({"escapes.jsonl": log.pushed() + "\n"})
+    assert log.add(2, 2)["occurrences"] == 2
+
+
+def test_a_file_or_row_lost_by_hand_stops_the_log(log):
+    log.seed(1)
+    escapes, patterns = log.pushed(), log.pushed("patterns.md")
+    header = "\n".join(patterns.splitlines()[:2]) + "\n"
+    for files, problem in (({"patterns.md": None}, "patterns.md is missing"),
+                           ({"escapes.jsonl": None}, "escapes.jsonl is missing"),
+                           ({"patterns.md": header}, "no row for swallowed-failure")):
+        log.commit_by_hand(files)
+        result = log.run(*add_args(2, 2))
+        assert result.returncode == 1 and problem in result.stderr, result
+        log.commit_by_hand({"escapes.jsonl": escapes, "patterns.md": patterns})
+
+
+def test_the_fourth_pull_request_triggers_a_proposal(log):
+    log.seed(2)
+    assert log.verdicts(3) == ["logged"]
+    result = log.add(4, 4, repo="zorn/dotfiles")
+    assert (result["verdict"], result["occurrences"]) == ("propose", 4), result
+
+
+def test_a_result_shows_every_escape_of_the_pattern(log):
+    log.add(1, 1)
+    log.add(9, 9, pattern="stale-read")
+    links = [escape["link"] for escape in log.add(1, 2)["escapes"]]
+    assert links == [f"https://github.com/zorn/flick/pull/1#discussion_r{n}" for n in (1, 2)], links
+
+
+def bug(log, summary, link="https://github.com/zorn/flick/commit/abc", *extra):
+    return log.ok("add", "--repo", "zorn/flick", "--caught-by", "after-merge", "--pattern", "stale-read",
+                  "--description", "Acts on an old row", "--summary", summary, "--link", link, *extra)
+
+
+def test_each_bug_found_after_merge_counts_once(log):
+    # One pull request can bring in several bugs, and one commit can fix them.
+    assert bug(log, "Lost vote", "https://github.com/zorn/flick/issues/1", "--pr", "7")["occurrences"] == 1
+    assert bug(log, "Lost name", "https://github.com/zorn/flick/issues/2", "--pr", "7")["occurrences"] == 2
+    for suffix in ("", "#issuecomment-5", "?notification_referrer_id=1"):
+        assert bug(log, "Name is lost", f"https://github.com/zorn/flick/issues/2{suffix}")["occurrences"] == 2
+    assert bug(log, "Old slug")["occurrences"] == 3
+    assert bug(log, "Old title")["occurrences"] == 4
+
+
+def test_a_bug_can_be_logged_without_a_date_or_a_pull_request(log):
+    days = [datetime.date.today().isoformat()]
+    bug(log, "Lost vote")
+    days.append(datetime.date.today().isoformat())
+    entry = json.loads(log.pushed())
+    assert entry.pop("date") in days
+    assert (entry["pr"], entry["caught_by"], entry["fix_commit"]) == (None, "after-merge", False), entry
+
+
+def test_logging_the_same_escape_again_adds_nothing(log):
+    log.seed(4)
+    before = log.pushed()
+    again = log.add(4, 4)
+    # A retry must still raise the proposal, or a failed push would swallow it.
+    assert (again["recorded"], again["verdict"]) == (False, "propose"), again
+    assert log.pushed() == before
+
+
+def test_another_problem_behind_a_link_is_logged_and_shown(log):
+    log.seed(1)
+    result = log.add(1, pattern="stale-read")
+    assert result["recorded"] is True
+    assert [escape["pattern"] for escape in result["same_link"]] == ["swallowed-failure"], result
+    assert "same_link" not in log.add(2, 2)
+
+
+def test_a_retry_repeats_the_warnings(log):
+    log.seed(1)
+    other = log.clone()
+    for recorded in (True, False):
+        result = log.add(1, pattern="stale-read")
+        other.add(2, 2, pattern="stale-read")
+        assert result["recorded"] is recorded
+        assert [escape["pattern"] for escape in result["same_link"]] == ["swallowed-failure"], result
+        assert list(result["other_patterns"]) == ["swallowed-failure"], result
+
+
+def test_patterns_lists_what_other_machines_logged(log):
+    log.clone().add(1)
+    listed = log.ok("patterns")
+    assert [(p["Pattern"], p["occurrences"]) for p in listed] == [("swallowed-failure", 1)], listed
+    assert "escapes" not in listed[0]
+
+
+def test_patterns_for_a_repo_shows_its_patterns_everywhere(log):
+    log.seed(1)
+    log.add(2, 2, repo="zorn/dotfiles")
+    log.add(3, 3, pattern="stale-read")
+    listed = log.ok("patterns", "--repo", "zorn/dotfiles")
+    assert [[e["repo"] for e in p["escapes"]] for p in listed] == [["zorn/flick", "zorn/dotfiles"]], listed
+
+
+def test_an_escape_past_its_check_is_raised_at_once(log):
+    log.seed(4)
+    log.ok("check", "swallowed-failure", "a Credo rule")
+    assert "| a Credo rule | 4 |" in log.pushed("patterns.md")
+    assert log.add(4, 40)["verdict"] == "logged", "PR 4 was counted before the check"
+    assert log.verdicts(5) == ["check-failed"]
+    log.ok("check", "swallowed-failure", "a test")
+    assert log.add(5, 50)["verdict"] == "logged"
+    assert log.verdicts(6) == ["check-failed"]
+
+
+def test_a_declined_proposal_returns_after_four_more(log):
+    log.seed(4)
+    for prs in ((5, 6, 7, 8), (9, 10, 11, 12)):
+        log.ok("decline", "swallowed-failure", "too noisy")
+        assert log.verdicts(*prs) == ["logged"] * 3 + ["propose"]
+
+
+def test_declining_a_better_check_keeps_the_one_in_place(log):
+    log.seed(1)
+    log.ok("check", "swallowed-failure", "a Credo rule")
+    log.add(2, 2)
+    log.ok("decline", "swallowed-failure", "good enough")
+    assert log.verdicts(3, 4, 5, 6) == ["logged"] * 3 + ["check-failed"]
+
+
+def test_a_check_dropped_before_it_ships_is_cleared(log):
+    log.seed(4)
+    log.ok("check", "swallowed-failure", "a Credo rule")
+    result = log.ok("decline", "swallowed-failure", "too hard to build", "--drop-check")
+    assert (result["Check"], result["Checked at"]) == ("", ""), result
+    assert log.verdicts(5, 6, 7, 8) == ["logged"] * 3 + ["propose"]
+
+
+def test_a_check_after_a_decline_is_watched(log):
+    log.seed(4)
+    log.ok("decline", "swallowed-failure", "too noisy")
+    log.ok("check", "swallowed-failure", "a Credo rule")
+    assert log.verdicts(5) == ["check-failed"]
+
+
+def test_an_answer_can_be_repeated_and_cannot_break_the_table(log):
+    log.seed(4)
+    for command in ("decline", "check"):
+        first = log.ok(command, "swallowed-failure", "a | b\nc")
+        before = log.git("rev-parse", "main", cwd=log.remote)
+        assert log.ok(command, "swallowed-failure", "a | b\nc") == first
+        assert log.git("rev-parse", "main", cwd=log.remote) == before
+    assert "| a / b c | 4 |" in log.pushed("patterns.md")
+
+
+def test_an_unknown_pattern_cannot_be_answered(log):
+    result = log.run("check", "typo", "a rule")
+    assert result.returncode == 1 and "typo is not a pattern" in result.stderr, result
+
+
+def test_other_files_in_the_log_survive(log):
+    log.commit_by_hand({"README.md": "About this log\n"})
+    log.add(1)
+    assert log.pushed("README.md") == "About this log\n"
+
+
+def test_a_push_from_elsewhere_mid_run_is_absorbed(log):
+    other = log.clone()
+    log.push_mid_run(other, add_args(1))
+    assert log.add(2, 2)["occurrences"] == 2
+    assert len(log.pushed().splitlines()) == 2
+    assert log.add(3, 3)["occurrences"] == 3
+
+
+def test_agents_logging_at_once_lose_nothing(log):
+    agents = [subprocess.Popen(log.command(*add_args(pr, pr)), env=log.env, text=True,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) for pr in range(1, 9)]
+    results = [(agent.communicate(), agent.returncode) for agent in agents]
+    assert all(code == 0 for _, code in results), results
+    assert sorted(json.loads(line)["pr"] for line in log.pushed().splitlines()) == list(range(1, 9))
+    counts = sorted(json.loads(out)["occurrences"] for (out, _), _ in results)
+    assert counts == list(range(1, 9)), counts
+
+
+def test_entries_pushed_from_elsewhere_are_kept_and_counted(log):
+    log.add(1)
+    log.clone().add(2, 2)
+    assert log.add(3, 3)["occurrences"] == 3
+    assert len(log.pushed().splitlines()) == 3
+
+
+def test_a_failed_push_is_undone_and_can_be_retried(log):
+    hook = log.hook("pre-receive", "exit 1", log.remote)
+    result = log.run(*add_args(1))
+    assert result.returncode == 1 and "Run the same command again" in result.stderr, result
+    assert log.git("log", "--oneline", "origin/main..HEAD") == ""
+    hook.unlink()
+    assert log.add(1)["recorded"] is True
+    assert len(log.pushed().splitlines()) == 1
+
+
+def test_a_missing_log_says_how_to_get_it(log):
+    log.env["REVIEW_LOG_DIR"] = str(log.dir.parent / "nowhere")
+    result = log.run(*add_args(1))
+    assert result.returncode == 1 and "gh repo clone" in result.stderr, result
+
+
+def test_bad_values_are_refused(log):
+    for flag, bad in (("--repo", "flick"), ("--caught-by", "me"), ("--pattern", "Stale Read"),
+                      ("--date", "yesterday")):
+        args = add_args(1) + ["--date", "2026-12-01"]
+        args[args.index(flag) + 1] = bad
+        assert log.run(*args).returncode == 2, (flag, bad)
+    args = add_args(1)
+    del args[args.index("--pr"):args.index("--pr") + 2]
+    assert log.run(*args).returncode == 2, "a review comment needs its pull request"
+
+
+def test_an_inherited_git_dir_is_ignored(log):
+    other = log.clone()
+    before = other.git("rev-parse", "HEAD")
+    result = subprocess.run(log.command(*add_args(1)), capture_output=True, text=True,
+                            env={**log.env, "GIT_DIR": str(other.dir / ".git")})
+    assert result.returncode == 0, result.stderr
+    assert other.git("rev-parse", "HEAD") == before
+    assert (log.dir / "escapes.jsonl").read_text() == log.pushed()
+
+
+def test_local_work_in_the_log_neither_blocks_nor_is_lost(log):
+    log.add(1)
+    (log.dir / "patterns.md").write_text("half-finished edit")
+    log.add(2, 2, pattern="stale-read")
+    assert (log.dir / "patterns.md").read_text() == "half-finished edit"
+    log.git("commit", "-q", "-a", "-m", "unpushed")
+    mine = log.git("rev-parse", "HEAD")
+    result = log.run(*add_args(3, 3))
+    assert result.returncode == 0 and "out of date" in result.stderr, result
+    assert log.git("rev-parse", "HEAD") == mine
+    assert len(log.pushed().splitlines()) == 3
+
+
+def test_a_rebase_in_progress_is_left_alone(log):
+    log.add(1)
+    log.env["GIT_SEQUENCE_EDITOR"] = "sed -i.bak s/^pick/edit/"
+    log.git("rebase", "-q", "-i", "HEAD~1")
+    head = log.git("rev-parse", "HEAD")
+    log.add(2, 2)
+    assert log.git("rev-parse", "HEAD") == head
+    assert (log.dir / ".git/rebase-merge").is_dir()
+
+
+def test_a_killed_run_does_not_block_the_next(log):
+    log.hook("pre-push", "touch pushing; sleep 30")
+    run = subprocess.Popen(log.command(*add_args(1)), env=log.env, start_new_session=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    deadline = time.monotonic() + 20
+    while not (log.dir / "pushing").exists():
+        assert time.monotonic() < deadline, "the run never reached its push"
+        time.sleep(0.02)
+    os.killpg(run.pid, signal.SIGKILL)
+    run.wait()
+    (log.dir / ".git/hooks/pre-push").unlink()
+    log.clone().add(2, 2)
+    assert log.add(1)["occurrences"] == 2
+
+
+def run_case(case, template):
+    with tempfile.TemporaryDirectory() as root:
+        try:
+            shutil.copytree(template, root, dirs_exist_ok=True)
+            case(Log(Path(root)))
+        except Exception:
+            return traceback.format_exc()
+
+
+def main():
+    cases = {n[5:].replace("_", " "): f for n, f in globals().items() if n.startswith("test_")}
+    # Threads are enough, because the time goes to waiting on git. They are safe,
+    # because no two cases share a directory.
+    with tempfile.TemporaryDirectory() as template, ThreadPoolExecutor(max_workers=6) as pool:
+        Log(Path(template)).build()
+        errors = dict(zip(cases, pool.map(lambda case: run_case(case, template), cases.values())))
+    failed = {name: error for name, error in errors.items() if error}
+    for name, error in failed.items():
+        print(f"FAIL {name}\n{error}", file=sys.stderr)
+    if failed:
+        print(f"{len(failed)} of {len(cases)} cases failed.", file=sys.stderr)
+        return 1
+    print(f"All {len(cases)} cases passed.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
