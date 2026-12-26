@@ -84,6 +84,14 @@ case "$1" in
     ;;
   create)
     post_start_begin postgres
+    # Without the names, mix falls back to the primary database, then migrates
+    # and seeds it.
+    if [ -z "$(recorded_name DEV_DATABASE_NAME)" ] || [ -z "$(recorded_name TEST_DATABASE_NAME)" ]; then
+      # The backticks are literal, marking the command to run.
+      # shellcheck disable=SC2016
+      printf 'postgres: .env.worktree has no database names; run `wt hook pre-start` first\n' >&2
+      exit 1
+    fi
     # The global pre-start hook cloned deps from the primary checkout, whose
     # mix.lock can differ from this branch's. Mix then stops ecto.setup on a
     # lock mismatch. The fetch changes only this worktree's copy.
@@ -137,7 +145,6 @@ case "$1" in
       exit 1
     fi
 
-    post_start_dropped postgres
     # The app's runtime.exs prefers a shell variable over .env.worktree. So the
     # drop uses the app's own connection settings.
     if ! DEV_DATABASE_NAME="$dev_database" mix ecto.drop ||

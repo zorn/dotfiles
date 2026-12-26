@@ -10,8 +10,7 @@
 #
 # A record is one line: `pending <epoch seconds>` from pre-start,
 # `running <epoch seconds>` while post-start works, then `ok` or
-# `failed <exit status>`. `dropped` means a removal started to undo the step.
-# The times let the reader give up on a step that
+# `failed <exit status>`. The times let the reader give up on a step that
 # never started, or that died without its exit trap.
 
 post_start_file() {
@@ -28,10 +27,25 @@ post_start_write() {
   mv -f "$file.tmp.$$" "$file"
 }
 
+# Run the given function on exit, for the named hook. After a fatal signal, bash
+# runs the EXIT trap with the last command's status, which is usually 0. The
+# signal traps exit with the shell's own signal status, so the record says
+# failed.
+post_start_on_exit() {
+  post_start_name="$1"
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  # Expanded now on purpose: $2 is gone by the time the trap runs.
+  # shellcheck disable=SC2064
+  trap "$2" EXIT
+}
+
 # Call first in the hook's pre-start step, so a failure there is on record. wt
 # waits for pre-start, so the record exists before any agent starts in the
 # worktree. An agent that finds no record assumes the worktree is ready.
 post_start_pending() {
+  post_start_on_exit "$1" post_start_check_pending
   # A hand-run pre-start does not start post-start. A new pending record would
   # then turn a finished setup into one that never ran.
   if grep -qx ok "$(post_start_file "$1")" 2>/dev/null; then
@@ -40,24 +54,21 @@ post_start_pending() {
   post_start_write "$1" "pending $(date +%s)"
 }
 
-# Call first in the hook's post-start step.
-post_start_begin() {
-  post_start_name="$1"
-  # After a fatal signal, bash runs the EXIT trap with the last command's
-  # status, which is usually 0. These traps exit with the shell's own signal
-  # status, so the record says failed.
-  trap 'exit 129' HUP
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-  trap post_start_finish EXIT
-  # After the traps, so a kill cannot leave the record at running.
-  post_start_write "$1" "running $(date +%s)"
+# wt runs no post-start after a failed pre-start, so pending would never end.
+# wt shows this failure itself, so it needs no notification.
+post_start_check_pending() {
+  local status=$?
+  if [ "$status" -ne 0 ]; then
+    post_start_write "$post_start_name" "failed $status" || true
+  fi
+  exit "$status"
 }
 
-# Call before the hook undoes the step. A removal that then stops leaves a
-# worktree whose record would otherwise still say ok.
-post_start_dropped() {
-  post_start_write "$1" dropped
+# Call first in the hook's post-start step.
+post_start_begin() {
+  post_start_on_exit "$1" post_start_finish
+  # After the traps, so a kill cannot leave the record at running.
+  post_start_write "$1" "running $(date +%s)"
 }
 
 # A failed write, such as on a full disk, must not stop the notification.

@@ -39,10 +39,7 @@ esac
 case "$*" in
   'step eval '*_dev_*) printf 'app_dev_feature_x\n' ;;
   'step eval '*_test_*) printf 'app_test_feature_x\n' ;;
-  'step eval {{ branch }}') printf 'feature-x\n' ;;
-  'config state vars get dev-database') printf 'app_dev_feature_x\n' ;;
-  'config state vars get test-database') printf 'app_test_feature_x\n' ;;
-  'config state vars set '* | 'config state vars clear '*) ;;
+  'config state vars set '*) ;;
   *) printf 'unexpected wt call: %s\n' "$*" >&2; exit 1 ;;
 esac
 FAKE
@@ -123,14 +120,19 @@ run_hook names
 assert 'names records create as pending, with the time' \
   grep -qxE 'pending [0-9]+' <<<"$(record)"
 
-# wt stops there, so post-start never runs. With no record, an agent would take
-# the worktree as ready.
+# wt stops there but keeps the worktree, and post-start never runs.
 new_case
 status=0
 FAKE_WT_FAIL=1 run_hook names || status=$?
 assert 'names fails when it cannot compute the database names' test "$status" -ne 0
-assert 'names records create as pending even when it fails' \
-  grep -qxE 'pending [0-9]+' <<<"$(record)"
+assert 'names records failed, with the exit status' test "$(record)" = 'failed 1'
+
+# Without the names, mix falls back to the primary database and seeds it.
+status=0
+run_hook create || status=$?
+assert 'create fails when the database names are missing' test "$status" -eq 1
+assert 'create runs no mix command when the database names are missing' \
+  test ! -s "$FAKE_MIX_CALLS"
 
 new_case
 run_hook names
@@ -148,13 +150,9 @@ assert 'create fetches deps, then sets up the dev and test databases' \
 run_hook names
 assert 'names leaves the record of a finished setup alone' test "$(record)" = ok
 
-# A drop that fails keeps the worktree, but its databases may be gone.
-status=0
-FAKE_MIX_FAIL=ecto.drop run_hook drop || status=$?
-assert 'drop fails when a database cannot be dropped' test "$status" -eq 1
-assert 'drop records that the databases were dropped' test "$(record)" = dropped
-run_hook create
-assert 'create after a stopped drop records ok' test "$(record)" = ok
+# The global pre-start hook has already cleared the names by then.
+FAKE_WT_FAIL=1 run_hook names || true
+assert 'names records failed over a finished setup' test "$(record)" = 'failed 1'
 
 new_case
 run_hook names

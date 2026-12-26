@@ -43,7 +43,7 @@ states() {
     detail=""
     read -r state detail <"$file" || true
     case "$state" in
-      ok | failed | dropped) ;;
+      ok | failed) ;;
       pending | running)
         if [[ ! "$detail" =~ ^[0-9]+$ ]] || [ $(($(date +%s) - detail)) -ge "$limit" ]; then
           if [ "$state" = pending ]; then state=unstarted; else state=stopped; fi
@@ -62,8 +62,8 @@ stop_advice() {
   printf 'Tell the user before you run anything that needs the databases.\n'
   printf 'Do not try to repair the setup yourself.\n'
   printf '`wt config state logs get` lists the post-start log. Once the user fixes\n'
-  printf 'the cause, they can run `wt hook post-start` in the worktree. It reruns\n'
-  printf 'setup and updates this report.\n'
+  printf 'the cause, they can run `wt hook pre-start && wt hook post-start` in the\n'
+  printf 'worktree. That reruns setup and updates this report.\n'
 }
 
 report_ended() {
@@ -73,10 +73,7 @@ report_ended() {
       return
       ;;
     failed)
-      printf 'Worktree setup failed: %s post-start exited %s.\n' "$1" "$3"
-      ;;
-    dropped)
-      printf 'Worktree databases dropped: a removal started to drop the %s databases, then stopped.\n' "$1"
+      printf 'Worktree setup failed: %s setup exited %s.\n' "$1" "$3"
       ;;
     stopped)
       printf 'Worktree setup stopped: %s post-start recorded no outcome.\n' "$1"
