@@ -34,7 +34,7 @@ Give it the list of struggles from step 1, and the brief: "For each struggle, re
 
 Past sessions add weight. A struggle seen in several sessions is a pattern, whether or not the primary session shows it, and a pattern raises its severity.
 
-Then read the escape log, `~/ProjectRepos/review-log/escapes.jsonl` and its `patterns.md`, for this repo's entries. For each pattern they name, read its entries from other repos too, because a pattern can spread across small projects. The log holds the defects that got past the pre-PR review, from further back than these sessions reach. When the log is not on this machine, say so and go on.
+Then read the escape log for this repo's entries. Run `~/.claude/skills/log-escape/scripts/escape_log.py patterns` first, which fetches the log and lists the patterns. Then read the entries with `git -C ~/ProjectRepos/review-log show origin/main:escapes.jsonl`, because the local files can be behind. For each pattern they name, read its entries from other repos too, because a pattern can spread across small projects. The log holds the defects that got past the pre-PR review, from further back than these sessions reach. When the log is not on this machine, say so and go on.
 
 The step is done when the sub-agent's report is back, the log is read, and each recurrence is attached to its struggle.
 

@@ -35,7 +35,7 @@ List the patterns first, with `~/.claude/skills/log-escape/scripts/escape_log.py
 - `--fix-commit` marks code that came from a commit that fixed an earlier review finding.
 - `--date` is the day the escape was caught. It defaults to today.
 
-When the script fails, run the same command again. It does not log the same comment or bug twice. After a second failure, stop and give the user the error.
+When the script fails, run the same command again. It does not log the same escape twice. When it says that a link is already logged, read the entry it shows. Pass `--same-link` only when yours is a different problem behind the same link. After a second failure, stop and give the user the error.
 
 This step is done when every escape has a printed result.
 
@@ -56,13 +56,15 @@ For `propose` and `check-failed`, read the escapes behind `links`. Then propose 
 
 Present the proposal with its evidence, and wait. Change nothing until the user agrees.
 
-Record the answer as soon as it comes, so that no other session asks again:
+Record the answer as soon as it comes, so that no other session asks again. Pass the `state` from the result the user answered:
 
 ```
-~/.claude/skills/log-escape/scripts/escape_log.py agree swallowed-failure "diff-review: Swallowed failure"
-~/.claude/skills/log-escape/scripts/escape_log.py decline swallowed-failure "too noisy to flag"
+~/.claude/skills/log-escape/scripts/escape_log.py agree swallowed-failure "diff-review: Swallowed failure" --state 1a2b3c4d
+~/.claude/skills/log-escape/scripts/escape_log.py decline swallowed-failure "too noisy to flag" --state 1a2b3c4d
 ```
 
-When an agreed check merges, run the `agree` command again with `check` in place of `agree`. From then on, the next escape of that pattern reads `check-failed`. A declined pattern stays quiet until it has four more occurrences.
+When an agreed check merges, get the current `state` from `patterns`, and run the `agree` command again with `check` in place of `agree`. From then on, the next escape of that pattern reads `check-failed`. A declined pattern stays quiet until it has four more occurrences. To withdraw an agreed check, decline it.
+
+When the script says that the pattern has changed, show the user what it is now, and ask again. Never pass the new `state` with an answer the user gave to the old one, unless only the count moved.
 
 This step is done when every proposal has a recorded answer, or is in front of the user.

@@ -74,6 +74,14 @@ class Log:
     def add(self, *args, extra=(), **kwargs):
         return self.ok(*add_args(*args, **kwargs), *extra)
 
+    def answer_args(self, command, text, state=None):
+        """An answer to the pattern as it stands, or as an earlier result showed it."""
+        state = state or self.ok("patterns")[0]["state"]
+        return [command, "swallowed-failure", text, "--state", state]
+
+    def answer(self, *args):
+        return self.ok(*self.answer_args(*args))
+
     def clone(self):
         """The same log on another machine."""
         other = Log.__new__(Log)
@@ -170,11 +178,11 @@ def test_a_description_cannot_break_the_table(log):
 def test_an_escape_past_its_check_is_raised_at_once(log):
     for pr in (1, 2, 3, 4):
         log.add(pr, pr)
-    log.ok("check", "swallowed-failure", "diff-review: Swallowed failure")
+    log.answer("check", "diff-review: Swallowed failure")
     assert "| diff-review: Swallowed failure | 4 |" in log.pushed("patterns.md")
     assert log.add(4, 40)["verdict"] == "logged", "PR 4 was counted before the check"
     assert log.add(5, 5)["verdict"] == "check-failed"
-    log.ok("check", "swallowed-failure", "a Credo rule")
+    log.answer("check", "a Credo rule")
     assert log.add(5, 50)["verdict"] == "logged"
     assert log.add(6, 6)["verdict"] == "check-failed"
 
@@ -182,31 +190,24 @@ def test_an_escape_past_its_check_is_raised_at_once(log):
 def test_a_declined_proposal_returns_after_four_more(log):
     for pr in (1, 2, 3, 4):
         log.add(pr, pr)
-    log.ok("decline", "swallowed-failure", "too noisy")
+    log.answer("decline", "too noisy")
     verdicts = [log.add(pr, pr)["verdict"] for pr in (5, 6, 7, 8)]
     assert verdicts == ["logged"] * 3 + ["propose"], verdicts
 
 
 def test_declining_a_better_check_also_waits_for_four_more(log):
     log.add(1)
-    log.ok("check", "swallowed-failure", "a Credo rule")
+    log.answer("check", "a Credo rule")
     log.add(2, 2)
-    log.ok("decline", "swallowed-failure", "good enough")
+    log.answer("decline", "good enough")
     verdicts = [log.add(pr, pr)["verdict"] for pr in (3, 4, 5, 6)]
     assert verdicts == ["logged"] * 3 + ["check-failed"], verdicts
 
 
 def test_an_unknown_pattern_cannot_be_answered(log):
     log.add(1)
-    result = log.run("check", "typo", "a rule")
+    result = log.run("check", "typo", "a rule", "--state", "0")
     assert result.returncode == 1 and "typo is not a pattern" in result.stderr, result
-
-
-def test_a_link_is_logged_once_whatever_the_pattern(log):
-    log.add(1)
-    again = log.add(1, pattern="stale-read")
-    assert (again["recorded"], again["Pattern"]) == (False, "swallowed-failure"), again
-    assert len(log.pushed().splitlines()) == 1
 
 
 def test_a_new_pattern_shows_the_ones_it_could_repeat(log):
@@ -225,41 +226,68 @@ def test_patterns_lists_what_other_machines_logged(log):
 def test_an_agreed_check_is_not_proposed_again(log):
     for pr in (1, 2, 3, 4):
         log.add(pr, pr)
-    log.ok("agree", "swallowed-failure", "a Credo rule")
+    log.answer("agree", "a Credo rule")
     assert log.add(5, 5)["verdict"] == "check-pending"
-    log.ok("check", "swallowed-failure", "a Credo rule")
+    log.answer("check", "a Credo rule")
     assert log.add(6, 6)["verdict"] == "check-failed"
 
 
 def test_a_check_after_a_decline_is_watched(log):
     for pr in (1, 2, 3, 4):
         log.add(pr, pr)
-    log.ok("decline", "swallowed-failure", "too noisy")
-    log.ok("check", "swallowed-failure", "a Credo rule")
+    log.answer("decline", "too noisy")
+    log.answer("check", "a Credo rule")
     assert log.add(5, 5)["verdict"] == "check-failed"
-
-
-def test_a_late_decline_is_refused(log):
-    for pr in (1, 2, 3, 4):
-        log.add(pr, pr)
-    log.ok("check", "swallowed-failure", "a Credo rule")
-    result = log.run("decline", "swallowed-failure", "too noisy")
-    assert result.returncode == 1 and "a Credo rule" in result.stderr, result
-
-
-def test_a_replaced_check_is_shown(log):
-    log.add(1)
-    log.ok("check", "swallowed-failure", "a Credo rule")
-    assert log.ok("check", "swallowed-failure", "a test")["replaced"] == "a Credo rule"
 
 
 def test_an_answer_whose_push_failed_can_be_retried(log):
     log.add(1)
     hook = log.hook("pre-receive", "exit 1", log.remote)
-    assert log.run("check", "swallowed-failure", "a test").returncode == 1
+    assert log.run(*log.answer_args("check", "a test")).returncode == 1
     hook.unlink()
-    log.ok("check", "swallowed-failure", "a test")
+    log.answer("check", "a test")
     assert "| a test | 1 |" in log.pushed("patterns.md")
+
+
+def test_an_answer_to_a_pattern_that_changed_is_refused(log):
+    seen = log.add(1)["state"]
+    changes = [lambda: log.clone().add(2, 2), lambda: log.answer("check", "a Credo rule"),
+               lambda: log.answer("agree", "a test"), lambda: log.answer("decline", "too noisy")]
+    for change in changes:
+        change()
+        before = log.pushed("patterns.md")
+        for command in ("agree", "check", "decline"):
+            result = log.run(*log.answer_args(command, "late", seen))
+            assert result.returncode == 1 and "has changed" in result.stderr, result
+        assert log.pushed("patterns.md") == before
+        seen = log.ok("patterns")[0]["state"]
+
+
+def test_an_agreed_check_can_be_withdrawn(log):
+    for pr in (1, 2, 3, 4):
+        log.add(pr, pr)
+    log.answer("agree", "a Credo rule")
+    assert log.answer("decline", "too noisy to build")["Check"] == ""
+    verdicts = [log.add(pr, pr)["verdict"] for pr in (5, 6, 7, 8)]
+    assert verdicts == ["logged"] * 3 + ["propose"], verdicts
+
+
+def test_a_link_logged_under_another_pattern_needs_confirming(log):
+    log.add(1)
+    result = log.run(*add_args(1, pattern="stale-read"))
+    assert result.returncode == 1 and "swallowed-failure: Finding 1" in result.stderr, result
+    assert log.add(1, pattern="stale-read", extra=["--same-link"])["recorded"] is True
+    assert log.add(1, pattern="stale-read")["recorded"] is False
+    assert len(log.pushed().splitlines()) == 2
+
+
+def test_a_missing_file_or_a_blank_line_reads_as_empty(log):
+    log.git("rm", "-q", "patterns.md")
+    (log.dir / "escapes.jsonl").write_text("\n")
+    log.git("commit", "-q", "-a", "-m", "by hand")
+    log.git("push", "-q")
+    assert log.ok("patterns") == []
+    assert log.add(1)["occurrences"] == 1
 
 
 def test_a_push_from_elsewhere_mid_run_is_absorbed(log):
@@ -318,40 +346,12 @@ def test_bad_values_are_refused(log):
     assert log.run(*args).returncode == 2, "a review comment needs its pull request"
 
 
-def test_repeating_an_answer_succeeds(log):
-    for pr in (1, 2, 3, 4):
-        log.add(pr, pr)
-    log.ok("agree", "swallowed-failure", "a test")
-    log.ok("agree", "swallowed-failure", "a test")
-    log.ok("check", "swallowed-failure", "a test")
-    log.ok("check", "swallowed-failure", "a test")
-    log.add(5, 5)
-    log.ok("decline", "swallowed-failure", "too noisy")
-    log.ok("decline", "swallowed-failure", "too noisy")
-
-
 def test_declining_again_for_the_same_reason_waits_again(log):
     for pr in range(1, 9):
         log.add(pr, pr)
         if pr in (4, 8):
-            log.ok("decline", "swallowed-failure", "too noisy")
+            log.answer("decline", "too noisy")
     assert log.add(9, 9)["verdict"] == "logged"
-
-
-def test_a_late_agreement_is_refused(log):
-    log.add(1)
-    log.ok("check", "swallowed-failure", "a Credo rule")
-    result = log.run("agree", "swallowed-failure", "a Credo rule")
-    assert result.returncode == 1 and "no open proposal" in result.stderr, result
-    assert log.add(2, 2)["verdict"] == "check-failed"
-
-
-def test_bugs_found_after_merge_can_share_a_link(log):
-    def bug(pattern):
-        return log.ok("add", "--repo", "zorn/flick", "--caught-by", "after-merge", "--pattern", pattern,
-                      "--description", "A mistake", "--summary", "A bug",
-                      "--link", "https://github.com/zorn/flick/commit/abc123")
-    assert [bug(p)["recorded"] for p in ("stale-read", "off-by-one", "stale-read")] == [True, True, False]
 
 
 def test_an_inherited_git_dir_is_ignored(log):

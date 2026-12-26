@@ -15,6 +15,7 @@ import contextlib
 import datetime
 import fcntl
 import functools
+import hashlib
 import json
 import os
 import re
@@ -77,8 +78,8 @@ def update(change):
     for attempts_left in reversed(range(PUSH_ATTEMPTS)):
         git("fetch", "-q", "origin", "main")
         base = git("rev-parse", "origin/main").strip()
-        escapes = [json.loads(line) for line in git("show", f"{base}:{ESCAPES}").splitlines()]
-        patterns = parse_patterns(git("show", f"{base}:{PATTERNS}"))
+        escapes = [json.loads(line) for line in read(base, ESCAPES).splitlines() if line.strip()]
+        patterns = parse_patterns(read(base, PATTERNS))
         message, result = change(escapes, patterns)
         if message is None:
             break
@@ -97,6 +98,11 @@ def update(change):
     return result
 
 
+def read(commit, name):
+    """A file's text in a commit, or nothing when the commit lacks it."""
+    return git("show", f"{commit}:{name}") if git("ls-tree", commit, name) else ""
+
+
 def build_commit(base, message, files):
     entries = git("ls-tree", base).splitlines()
     kept = [entry for entry in entries if entry.split("\t")[1] not in files]
@@ -109,7 +115,9 @@ def build_commit(base, message, files):
 
 def refresh_local_copy():
     try:
-        # During a rebase HEAD is detached, and a merge would move it.
+        # During a rebase HEAD is detached, and a merge would move it. A branch
+        # switched between these two commands is fast-forwarded instead of main.
+        # That is accepted, because no commit is lost.
         if git("branch", "--show-current").strip() == "main":
             git("merge", "-q", "--ff-only", "origin/main")
             return
@@ -130,7 +138,7 @@ def parse_patterns(text):
 def format_patterns(patterns):
     rows = [COLUMNS, ["---"] * len(COLUMNS)]
     rows += [[row[column] for column in COLUMNS] for _, row in sorted(patterns.items())]
-    return "# Patterns\n\n" + "".join("| " + " | ".join(row) + " |\n" for row in rows)
+    return "# Patterns\n\nThe log-escape script rewrites this file, so a note outside the table is lost.\n\n" + "".join("| " + " | ".join(row) + " |\n" for row in rows)
 
 
 def cell(text):
@@ -162,20 +170,27 @@ def verdict(row, count):
     return "propose" if count >= THRESHOLD else "logged"
 
 
+def state(row, count):
+    """A token that changes whenever the pattern does, so a late answer is refused."""
+    return hashlib.sha256(json.dumps([row, count]).encode()).hexdigest()[:8]
+
+
 def report(escapes, row, **extra):
     groups = occurrences(escapes, row["Pattern"])
     return {
         **row, **extra, "occurrences": len(groups), "verdict": verdict(row, len(groups)),
+        "state": state(row, len(groups)),
         "links": [escape["link"] for group in groups.values() for escape in group],
     }
 
 
 def add(args, escapes, patterns):
-    for escape in escapes:
-        # One fixing commit can cover several bugs. A review comment is one escape.
-        same_kind = args.caught_by != "after-merge" or escape["pattern"] == args.pattern
-        if escape["link"] == args.link and same_kind:
-            return None, report(escapes, patterns[escape["pattern"]], recorded=False)
+    same_link = [escape for escape in escapes if escape["link"] == args.link]
+    if any(escape["pattern"] == args.pattern for escape in same_link):
+        return None, report(escapes, patterns[args.pattern], recorded=False)
+    if same_link and not args.same_link:
+        logged = "".join(f"\n  {escape['pattern']}: {escape['summary']}" for escape in same_link)
+        sys.exit(f"This link is already logged. Pass --same-link if yours is another problem:{logged}")
     extra = {"recorded": True}
     if args.pattern not in patterns:
         others = {name: row["Description"] for name, row in patterns.items()}
@@ -199,24 +214,21 @@ def record_answer(args, escapes, patterns):
     if args.pattern not in patterns:
         sys.exit(f"{args.pattern} is not a pattern in the log")
     row, text = patterns[args.pattern], cell(args.text)
-    count, extra = len(occurrences(escapes, args.pattern)), {}
-    current = verdict(row, count)
-    repeated = {"agree": current == "check-pending" and row["Check"] == text,
-                "decline": current == "logged" and row["Declined"] == text}
-    if repeated.get(args.command):
-        return None, report(escapes, row)
-    # A check can ship without a proposal, so only the other two need one open.
-    if args.command != "check" and current not in ("propose", "check-failed"):
-        sys.exit(f"{args.pattern} has no open proposal to {args.command}. Its row now reads: {row}")
+    count = len(occurrences(escapes, args.pattern))
+    if args.state != state(row, count):
+        now = json.dumps(report(escapes, row), indent=2)
+        sys.exit(f"{args.pattern} has changed since that state. Nothing was recorded. It is now:\n{now}")
+    before = dict(row)
     if args.command == "decline":
         row |= {"Declined": text, "Declined at": str(count)}
+        if not row["Checked at"]:
+            # The agreed check was never built.
+            row["Check"] = ""
     else:
-        if row["Check"] not in ("", text):
-            extra["replaced"] = row["Check"]
-        shipped = args.command == "check"
-        row |= {"Check": text, "Checked at": str(count) if shipped else "",
+        row |= {"Check": text, "Checked at": str(count) if args.command == "check" else "",
                 "Declined": "", "Declined at": ""}
-    return f"Record {args.command} for {args.pattern}", report(escapes, row, **extra)
+    message = f"Record {args.command} for {args.pattern}" if row != before else None
+    return message, report(escapes, row)
 
 
 def list_patterns(_args, escapes, patterns):
@@ -248,6 +260,7 @@ def parse_args():
     command.add_argument("--description")
     command.add_argument("--summary", required=True)
     command.add_argument("--link", required=True)
+    command.add_argument("--same-link", action="store_true")
     command.add_argument("--fix-commit", action="store_true")
     command.add_argument("--date", type=iso_date, default=datetime.date.today().isoformat())
     for name, meaning in (("agree", "the check that will catch it"),
@@ -256,6 +269,7 @@ def parse_args():
         command.set_defaults(run=record_answer)
         command.add_argument("pattern")
         command.add_argument("text", help=meaning)
+        command.add_argument("--state", required=True, help="from the result being answered")
     commands.add_parser("patterns").set_defaults(run=list_patterns)
     args = parser.parse_args()
     if args.command == "add" and args.pr is None and args.caught_by != "after-merge":
