@@ -31,8 +31,8 @@ jobs:
       # take both from the release's checksums.txt.
       - name: Install betterleaks
         env:
-          BETTERLEAKS_VERSION: 1.8.1
-          BETTERLEAKS_SHA256: efa407244e1ea8e35f582b8a42becdeac08bdead04f68eb752adda722d583c2a
+          BETTERLEAKS_VERSION: 1.10.1
+          BETTERLEAKS_SHA256: c174b42d7aa60caf58c0c3e555c0e4bed01fe6b0d99a412bce777b5af4ce913e
         run: |
           set -euo pipefail
           tarball="betterleaks_${BETTERLEAKS_VERSION}_linux_x64.tar.gz"
