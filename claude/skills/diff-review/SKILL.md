@@ -13,7 +13,7 @@ metadata:
 
 Multi-axis review of the diff between `HEAD` and a fixed point the user supplies:
 
-- **Standards** — does the code conform to this repo's documented coding standards, does it avoid the misses that keep getting past review, and, when it touches LiveView, do its assigns hold only what the page needs?
+- **Standards** — does the code conform to this repo's documented coding standards, does it avoid the mistakes that keep getting past review, and, when it touches LiveView, do its assigns hold only what the page needs?
 - **Spec** — does the code faithfully implement the originating issue / PRD / spec?
 - **Prose** — are the comments and docs grammatical and true, and does every function doc and inline comment earn its length?
 - **Tests** — whenever the diff touches code: do the tests flake, do they observe the new behavior, and do they cost more than the behavior needs?
@@ -65,9 +65,9 @@ Each smell reads *what it is* → *how to fix*; match it against the diff:
 - **Middle Man** — a class or function that mostly just delegates onward. → cut it, call the real target direct.
 - **Refused Bequest** — a subclass or implementer that ignores or overrides most of what it inherits. → drop the inheritance, use composition.
 
-Standards also always carries the **miss baseline**: mistakes that kept reaching a pull request after its local review. The same two rules bind it as the smell baseline. It applies to scripts, config, and the instructions in a skill or doc, as well as to code:
+Standards also always carries the **miss baseline**: mistakes that kept reaching a pull request after its local review. The same two rules bind it as the smell baseline. It applies to scripts, config, and the instructions in a skill or doc, as well as to code. Flag only what the diff adds or changes:
 
-- **Incomplete condition** — a new or changed guard, filter, skip, or "only when" rule leaves out a state that can occur. List the states the input can be in, such as missing, empty, closed, already done, and owned by someone else, and find the one nobody handled. → handle it, or say why it cannot occur.
+- **Incomplete condition** — a new or changed guard, filter, skip, or "only when" rule leaves out a state that can occur. List the states the input can be in, such as missing, empty, closed, already done, and owned by someone else, and name every one that is not handled. → handle it, or say why it cannot occur.
 - **Narrow pattern** — a regex, glob, or text filter misses valid forms of what it looks for. Try it on spaces, quotes, an empty part, percent-encoding, and alternate file names. → widen it, or parse the value instead.
 - **Swallowed failure** — a failed command, request, or lookup reads as an empty or normal answer, as with `|| true`, `2>/dev/null`, a call inside an `if`, or a catch-all error clause. → tell "failed" apart from "found nothing", and stop or report on failure.
 
@@ -91,7 +91,7 @@ The baseline has four concerns:
 
 - **Register and grammar** — across every comment, doc comment, and Markdown doc the diff touches: flag grammar errors, awkward phrasing, and British spellings (`behaviour` → behavior). Leave identifiers and quoted material alone; changing those breaks a reference rather than tidying it.
 - **Length is the default suspect** — challenge every function doc and inline comment: can it be shorter, or deleted? A comment earns its bytes only by carrying the *why*; one that restates what the code plainly does is noise, and the fix is to delete it, not trim it. Split multi-clause comment sentences in the spirit of ASD-STE100 — one idea per sentence, active voice. This concern is for code-level copy, so do not shorten a Markdown doc that is deliberately thorough.
-- **Accuracy** — a comment or doc says something that the code, config, or command it describes does not do. Read what each changed sentence describes, and check it. Also check the unchanged comments and docs that describe code the diff changes. → correct the sentence, or the code when the sentence is the intent.
+- **Accuracy** — a comment or doc says something that the code, config, or command it describes does not do. Read what each changed sentence describes, and check it. → correct the sentence, or the code when the sentence is the intent.
 - **Conflicting instructions** — two passages tell the reader different things. When the diff changes a rule, a step, or a term, read the rest of that file and every file it points to. → settle on one, and change the other to match.
 
 Boundary with Standards: a murky function *name* is Standards (Mysterious Name); a verbose or false *sentence* in its doc is Prose.
@@ -138,7 +138,7 @@ Scan the diff for **database signals** — migration files, `schema do`, `Repo.`
 
 If none appear, the Database axis is skipped; note this in the final report and move on. If any appear, the Database sub-agent runs in step 8, and its baseline comes from `reference/database-baseline.md` — read that file and paste it into the sub-agent prompt, since the sub-agent has no other access to it.
 
-The baseline is not inline here, unlike the smell, prose, and tests baselines, because it loads only on the reviews that show a database signal. Its migration-safety concern defers to project tooling, and its reversibility and retired-value concerns always run: the baseline file carries those rules, so the sub-agent decides them — you only gate on whether the diff shows a database signal at all.
+The baseline is not inline here, unlike the baselines in steps 3 to 5 that always apply, because it loads only on the reviews that show a database signal. Its migration-safety concern defers to project tooling, and its reversibility and retired-value concerns always run: the baseline file carries those rules, so the sub-agent decides them — you only gate on whether the diff shows a database signal at all.
 
 You are done with this step once you have decided the axis runs or is skipped, and — if it runs — have the baseline text in hand to paste.
 
@@ -157,7 +157,7 @@ Send a single message with one `Agent` tool call per axis that runs — Standard
 - The full diff command and commit list.
 - The list of standards-source files you found in step 3, **plus the smell baseline and the miss baseline from step 3** pasted in full — the sub-agent has no other access to them.
 - The **LiveView state baseline**, pasted in full, when step 3 attached it.
-- The brief: "Report a flat list of findings, nothing else — no preamble, no summary. One finding per entry, each on its own line as `<file>:<line> | <claim in one line> | <hard|judgment> | <evidence, at most two lines>`. Cover (a) every place the diff violates a documented standard, citing the standard file and rule in the evidence; (b) any baseline smell, named; and (c) any miss-baseline mistake, named, with the input or state that goes wrong in the evidence. Read beyond the diff where that takes it. When the LiveView state baseline is attached, also apply each of its concerns as a judgment call, with the claim prefixed `LiveView state:`. A documented repo standard overrides the baseline, and baseline smells and misses are always judgment calls where documented-standard breaches can be hard. Skip anything tooling enforces. Return nothing if you find nothing."
+- The brief: "Report a flat list of findings, nothing else — no preamble, no summary. One finding per entry, each on its own line as `<file>:<line> | <claim in one line> | <hard|judgment> | <evidence, at most two lines>`. Cover (a) every place the diff violates a documented standard, citing the standard file and rule in the evidence; (b) any baseline smell, named; and (c) any miss-baseline mistake, named, with the input or state that goes wrong in the evidence. Flag (c) only in lines the diff adds or changes, and read code outside the diff when the finding depends on it. When the LiveView state baseline is attached, also apply each of its concerns as a judgment call, with the claim prefixed `LiveView state:`. A documented repo standard overrides the baseline, and baseline smells and mistakes are always judgment calls where documented-standard breaches can be hard. Skip anything tooling enforces. Return nothing if you find nothing."
 
 **Spec sub-agent prompt** — include:
 
@@ -219,7 +219,7 @@ The contract covers the numbering, the recommendation, and silence-as-agreement.
 - **Fix a retired value unless its risk or its earlier stage is recorded.** A `retired-value` finding gets 🔴 Fix, the staged removal, by default. Its reason says that the branch becomes the earliest stage, stage 0 for a rename and stage 1 otherwise, and that the later stages need follow-up work. A redeploy reverts the code, but not the field values that edits silently changed, nor the crashes users already hit, so a finding nobody answers still stages the removal. Before you choose ⚪ Keep, read the spec, the commit messages, and the PR body. Keep only when one of them records an accepted risk or links the earlier stage that migrated the rows, as the database baseline defines both. A crash, from an `Ecto.Enum` or a match with no catch-all, has no accepted risk.
 - **Then act on exactly what came back.** A reply of "2 keep, 5 let's talk" means fixing the rest without re-asking.
 
-End with one line per axis: how many findings, and how many are recommended 🔴 Fix. An axis that did not run gets a line here too, in place of the count — `Spec — skipped, no spec`, `Tests — skipped, no code changes`, `Database — skipped, no database signals`, or `Multi-user — skipped, no write paths` — so a skip is visible without an empty heading above the fold. The Standards line also says when the LiveView state baseline was not attached, as `Standards — N findings, M 🔴 Fix; LiveView state not attached, no LiveView modules`. No cross-axis winner — that is the reranking the separation exists to prevent. Close the footer with `Correctness — only races between two people, or a person and a background job, and the miss baseline are checked here; run /code-review`, so the reader is told where the rest of that check lives rather than left to assume it ran.
+End with one line per axis: how many findings, and how many are recommended 🔴 Fix. An axis that did not run gets a line here too, in place of the count — `Spec — skipped, no spec`, `Tests — skipped, no code changes`, `Database — skipped, no database signals`, or `Multi-user — skipped, no write paths` — so a skip is visible without an empty heading above the fold. The Standards line also says when the LiveView state baseline was not attached, as `Standards — N findings, M 🔴 Fix; LiveView state not attached, no LiveView modules`. No cross-axis winner — that is the reranking the separation exists to prevent. Close the footer with `Correctness — checked here only for races and a short list of recurring mistakes; run /code-review`, so the reader is told where the rest of that check lives rather than left to assume it ran.
 
 ## Why separate the axes
 
