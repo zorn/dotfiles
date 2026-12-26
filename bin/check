@@ -32,9 +32,11 @@
 #                rewrite sends every Elixir doc fetch to the wrong page
 #                without an error. Next comes bin/test-dispatch-scripts,
 #                because a wrong "releasable" lets dispatch delete commits
-#                GitHub never got. Last, it runs bin/test-watch-pr-feedback,
+#                GitHub never got. Then it runs bin/test-watch-pr-feedback,
 #                because a PR watch that never settles leaves the agent
-#                waiting in silence.
+#                waiting in silence. Last, it runs bin/test-postgres-hook and
+#                bin/test-post-start-status, because a missed setup failure
+#                sends an agent to debug tests against missing databases.
 #   skills     — bin/check-skills over claude/skills. A skill whose
 #                frontmatter is malformed never activates and never says so,
 #                which makes it the failure most worth automating. It also
@@ -44,7 +46,8 @@
 #   link       — bin/test-link, which runs bin/link against a throwaway HOME.
 #                The settings build must never overwrite a change made in
 #                Claude Code's UI, and nothing else would notice if it did.
-#                Each hook it registers must also resolve to a linked script.
+#                Each hook it registers must also resolve to a linked script,
+#                and the worktrunk hooks must reach the helper they source.
 #   fish       — fish --no-execute over fish/config.fish, then
 #                bin/test-fish-history. A syntax error there breaks every new
 #                shell, and a history filter that misses a secret leaves it
@@ -202,6 +205,12 @@ check_shell() {
 
   printf '\n==> test-watch-pr-feedback: PR watch settling\n'
   ./bin/test-watch-pr-feedback || failed=1
+
+  printf '\n==> test-postgres-hook: worktree database setup and its record\n'
+  ./bin/test-postgres-hook || failed=1
+
+  printf '\n==> test-post-start-status: worktree setup report for Claude sessions\n'
+  ./bin/test-post-start-status || failed=1
   return "$failed"
 }
 
@@ -253,6 +262,9 @@ advise() {
       printf 'launch onto work already dispatched, or delete unpushed commits.\n' >&2
       printf 'A test-watch-pr-feedback failure means the PR watch could end\n' >&2
       printf 'before a review lands, or never end at all.\n' >&2
+      printf 'A test-postgres-hook or test-post-start-status failure means an\n' >&2
+      printf 'agent could miss that its worktree setup failed or is still\n' >&2
+      printf 'running.\n' >&2
       ;;
     skills)
       printf 'A check-skills finding means a skill would not load, or would load\n' >&2
@@ -262,7 +274,8 @@ advise() {
       ;;
     link)
       printf 'A test-link failure means bin/link could overwrite a change made in\n' >&2
-      printf "Claude Code's UI, or register a hook with no script behind it.\n" >&2
+      printf "Claude Code's UI, register a hook with no script behind it, or\n" >&2
+      printf 'leave the worktrunk hooks without their helper.\n' >&2
       printf 'Fix bin/link before running it on a real HOME.\n' >&2
       ;;
     fish)

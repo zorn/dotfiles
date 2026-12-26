@@ -6,7 +6,8 @@
 # The build exists so that a change made in Claude Code's UI is never
 # overwritten. A regression there loses that change without a word, so each
 # outcome gets a case here rather than a one-time manual check. It also checks
-# that every hook the build registers resolves to a linked script.
+# that every hook the build registers resolves to a linked script, and that the
+# worktrunk hooks can reach the helper they source.
 
 set -euo pipefail
 
@@ -49,14 +50,24 @@ if command -v wt >/dev/null; then
     test -f "$home/.config/fish/completions/wt.fish"
 fi
 
-# A hook command that names a missing file fails on every WebFetch, so check
-# that each one resolves to an executable after the link.
-hook_commands="$(jq -r '.hooks.PreToolUse[]?.hooks[]?.command' "$settings")"
-assert 'the build registers a PreToolUse hook' test -n "$hook_commands"
+# A hook command that names a missing file fails on every event it is
+# registered for.
+for event in PreToolUse SessionStart; do
+  # $event is a jq variable, so the single quotes are right.
+  # shellcheck disable=SC2016
+  assert "the build registers a $event hook" \
+    jq -e --arg event "$event" '[.hooks[$event][]?.hooks[]?.command] | length > 0' "$settings"
+done
+hook_commands="$(jq -r '.hooks[]?[]?.hooks[]?.command' "$settings")"
 while IFS= read -r command; do
   [ -n "$command" ] || continue
   assert "hook resolves: $command" test -x "${command/#\~/$home}"
 done <<<"$hook_commands"
+
+# hooks/postgres sources this file by its path beside the hook, so a worktree
+# gets no databases when the link does not reach it.
+assert 'the worktrunk hooks can reach their helper' \
+  test -f "$home/.config/worktrunk/hooks/lib/post-start-status"
 
 run_link
 assert 'an unchanged file reports ok' grep -q '^  ok       settings.json' "$out"

@@ -1,0 +1,217 @@
+#!/usr/bin/env bash
+#
+# Run worktrunk/hooks/postgres in a throwaway git repo. Check the post-start
+# record it leaves, its exit status, and the notification it raises.
+#
+# A create failure that is not recorded leaves an agent working against
+# missing databases. Fake `wt`, `mix`, and `herdr` commands stand in for the
+# real tools, so the cases run without worktrunk, Elixir, Postgres, or Herdr.
+
+set -euo pipefail
+
+# test-check runs a nested bin/check to test section selection, and these cases
+# would only slow it down.
+[ -z "${TEST_CHECK_NESTED:-}" ] || exit 0
+
+# A MIX_ENV set in the calling shell would show in the logged mix calls.
+unset MIX_ENV
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+hook="$repo_root/worktrunk/hooks/postgres"
+
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
+
+# `wt` fails on `step eval` when FAKE_WT_FAIL is set.
+#
+# `mix` logs its MIX_ENV and arguments. It fails on the command named in
+# FAKE_MIX_FAIL. On the one in FAKE_MIX_HANG, it waits while $FAKE_MIX_HOLD
+# exists. On the one in FAKE_MIX_BREAK, it fails and leaves the record
+# unwritable, as a full disk would. `herdr` logs each notification. FAKE_HERDR picks a problem: `down`,
+# `stopped`, or `mute`, where showing a notification fails. Its failures exit
+# 7, so a Herdr status that leaks into the hook's own shows.
+mkdir -p "$scratch/bin"
+cat >"$scratch/bin/wt" <<'FAKE'
+#!/usr/bin/env bash
+case "$*" in
+  'step eval '*) [ -z "${FAKE_WT_FAIL:-}" ] || exit 1 ;;
+esac
+case "$*" in
+  'step eval '*_dev_*) printf 'app_dev_feature_x\n' ;;
+  'step eval '*_test_*) printf 'app_test_feature_x\n' ;;
+  'config state vars set '*) ;;
+  *) printf 'unexpected wt call: %s\n' "$*" >&2; exit 1 ;;
+esac
+FAKE
+cat >"$scratch/bin/mix" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s %s\n' "${MIX_ENV:-unset}" "$*" >>"$FAKE_MIX_CALLS"
+if [ "$1" = "${FAKE_MIX_HANG:-}" ]; then
+  while [ -e "$FAKE_MIX_HOLD" ]; do sleep 0.1; done
+fi
+if [ "$1" = "${FAKE_MIX_BREAK:-}" ]; then
+  # A file where the record's directory belongs stops every write, even root's.
+  rm -r "$FAKE_RECORDS"
+  : >"$FAKE_RECORDS"
+  exit 1
+fi
+[ "$1" != "${FAKE_MIX_FAIL:-}" ] || exit 1
+FAKE
+cat >"$scratch/bin/herdr" <<'FAKE'
+#!/usr/bin/env bash
+case "$1:${FAKE_HERDR:-}" in
+  status:down) exit 7 ;;
+  status:stopped) printf 'status: not running\n' ;;
+  status:*) printf 'status: running\n' ;;
+  notification:*)
+    printf '%s\n' "$*" >>"$FAKE_HERDR_CALLS"
+    [ "${FAKE_HERDR:-}" != mute ] || exit 7
+    ;;
+  *) printf 'unexpected herdr call: %s\n' "$*" >&2; exit 1 ;;
+esac
+FAKE
+chmod +x "$scratch/bin/"*
+
+failed=0
+case_number=0
+
+# A linked worktree, as wt makes, so its git directory is not the shared one.
+new_case() {
+  case_number=$((case_number + 1))
+  primary="$scratch/$case_number"
+  worktree="$scratch/$case_number-linked"
+  export FAKE_MIX_CALLS="$scratch/$case_number.mix"
+  export FAKE_HERDR_CALLS="$scratch/$case_number.herdr"
+  export FAKE_RECORDS="$primary/.git/worktrees/$case_number-linked/wt-post-start"
+  export FAKE_MIX_HOLD="$scratch/$case_number.hold"
+  git init -q "$primary"
+  git -C "$primary" -c user.name=test -c user.email=test@example.com \
+    commit -q --allow-empty --no-verify -m init
+  git -C "$primary" worktree add -q -b feature-x "$worktree"
+  : >"$FAKE_MIX_CALLS"
+  : >"$FAKE_HERDR_CALLS"
+  # The global pre-start hook writes this before `names` runs.
+  printf 'PORT=12345\n' >"$worktree/.env.worktree"
+}
+
+record() {
+  cat "$FAKE_RECORDS/postgres" 2>/dev/null || printf 'none\n'
+}
+
+run_hook() {
+  (cd "$worktree" && PATH="$scratch/bin:$PATH" "$hook" "$@") >/dev/null 2>&1
+}
+
+assert() {
+  local label="$1"
+  shift
+  if "$@"; then
+    printf '  pass  %s\n' "$label"
+  else
+    printf '  FAIL  %s\n' "$label"
+    failed=1
+  fi
+}
+
+# wt waits for pre-start, so an agent that starts in the new worktree already
+# finds the record.
+new_case
+run_hook names
+assert 'names records create as pending, with the time' \
+  grep -qxE 'pending [0-9]+' <<<"$(record)"
+
+# wt stops there but keeps the worktree, and post-start never runs.
+new_case
+status=0
+FAKE_WT_FAIL=1 run_hook names || status=$?
+assert 'names fails when it cannot compute the database names' test "$status" -ne 0
+assert 'names records failed, with the exit status' test "$(record)" = 'failed 1'
+
+# Without the names, mix falls back to the primary database and seeds it.
+status=0
+run_hook create || status=$?
+assert 'create fails when the database names are missing' test "$status" -eq 1
+assert 'create runs no mix command when the database names are missing' \
+  test ! -s "$FAKE_MIX_CALLS"
+
+new_case
+run_hook names
+status=0
+run_hook create || status=$?
+assert 'create succeeds' test "$status" -eq 0
+assert 'create records ok' test "$(record)" = ok
+assert 'create sends no notification when it succeeds' test ! -s "$FAKE_HERDR_CALLS"
+assert 'create fetches deps, then sets up the dev and test databases' \
+  test "$(cat "$FAKE_MIX_CALLS")" = "$(printf '%s\n' 'unset deps.get' \
+    'unset ecto.setup' 'test ecto.create' 'test ecto.migrate')"
+
+# A hand-run pre-start does not start post-start, so nothing would follow a
+# new pending record.
+run_hook names
+assert 'names leaves the record of a finished setup alone' test "$(record)" = ok
+
+# The global pre-start hook has already cleared the names by then.
+FAKE_WT_FAIL=1 run_hook names || true
+assert 'names records failed over a finished setup' test "$(record)" = 'failed 1'
+
+new_case
+run_hook names
+status=0
+FAKE_MIX_FAIL=ecto.setup run_hook create || status=$?
+assert 'create fails when a step fails' test "$status" -eq 1
+assert 'create records failed, with the exit status' test "$(record)" = 'failed 1'
+assert 'create sends one notification' test "$(wc -l <"$FAKE_HERDR_CALLS")" -eq 1
+assert 'the notification names the branch' \
+  grep -qF 'Worktree setup failed: feature-x' "$FAKE_HERDR_CALLS"
+assert 'the notification names the step, its exit status, and the log directory' \
+  grep -qE "postgres post-start exited 1\. Its log is in /.*/$case_number/\.git/wt/logs\." "$FAKE_HERDR_CALLS"
+
+for problem in down stopped mute; do
+  new_case
+  run_hook names
+  status=0
+  FAKE_HERDR="$problem" FAKE_MIX_FAIL=ecto.setup run_hook create || status=$?
+  assert "create keeps its own exit status with Herdr $problem" test "$status" -eq 1
+  assert "create records failed with Herdr $problem" test "$(record)" = 'failed 1'
+  [ "$problem" = mute ] ||
+    assert "create sends no notification with Herdr $problem" test ! -s "$FAKE_HERDR_CALLS"
+done
+
+new_case
+run_hook names
+status=0
+FAKE_MIX_BREAK=ecto.setup run_hook create || status=$?
+assert 'create keeps its own exit status when the record cannot be written' \
+  test "$status" -eq 1
+assert 'create sends a notification when the record cannot be written' \
+  grep -qF 'Worktree setup failed: feature-x' "$FAKE_HERDR_CALLS"
+
+# Wait, at most five seconds, for a background create to mark itself running.
+await_running() {
+  local _
+  for _ in $(seq 50); do
+    if grep -qxE 'running [0-9]+' <<<"$(record)"; then return 0; fi
+    sleep 0.1
+  done
+  return 1
+}
+
+# Shutdown or logout can kill create mid-migration. Without the signal traps,
+# this reads ok, because the last command to finish succeeded.
+new_case
+run_hook names
+FAKE_MIX_FAIL=ecto.setup run_hook create || true
+: >"$FAKE_MIX_HOLD"
+# exec makes $! the hook itself, so the signal reaches it.
+(cd "$worktree" && PATH="$scratch/bin:$PATH" FAKE_MIX_HANG=ecto.setup \
+  exec "$hook" create) >/dev/null 2>&1 &
+pid=$!
+status=0
+await_running || status=$?
+assert 'a rerun of create marks the record running, with the time' test "$status" -eq 0
+kill -TERM "$pid" 2>/dev/null || true
+rm "$FAKE_MIX_HOLD"
+wait "$pid" || true
+assert 'create records failed when it is killed' test "$(record)" = 'failed 143'
+
+exit "$failed"
