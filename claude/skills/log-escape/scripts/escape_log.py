@@ -27,8 +27,8 @@ from pathlib import Path
 LOG_DIR = Path(os.environ.get("REVIEW_LOG_DIR") or Path.home() / "ProjectRepos/review-log")
 ESCAPES, PATTERNS = "escapes.jsonl", "patterns.md"
 # Each "at" column holds the occurrence count when the check shipped or the
-# proposal was declined. A check with no count is agreed but has not shipped.
-COLUMNS = ["Pattern", "Description", "Check", "Checked at", "Declined", "Declined at"]
+# proposal was declined. An agreed check has not shipped yet.
+COLUMNS = ["Pattern", "Description", "Check", "Checked at", "Agreed", "Declined", "Declined at"]
 # Occurrences before a pattern is worth a proposal.
 THRESHOLD = 4
 LOCK_SECONDS = 120
@@ -78,8 +78,13 @@ def update(change):
     for attempts_left in reversed(range(PUSH_ATTEMPTS)):
         git("fetch", "-q", "origin", "main")
         base = git("rev-parse", "origin/main").strip()
-        escapes = [json.loads(line) for line in read(base, ESCAPES).splitlines() if line.strip()]
-        patterns = parse_patterns(read(base, PATTERNS))
+        names = git("ls-tree", "--name-only", base).splitlines()
+        missing = [name for name in (ESCAPES, PATTERNS) if name not in names]
+        if len(missing) == 1:
+            sys.exit(f"{missing[0]} is missing from the log. Restore it from git history first.")
+        text = {name: "" if missing else git("show", f"{base}:{name}") for name in (ESCAPES, PATTERNS)}
+        escapes = [json.loads(line) for line in text[ESCAPES].splitlines() if line.strip()]
+        patterns = parse_patterns(text[PATTERNS])
         message, result = change(escapes, patterns)
         if message is None:
             break
@@ -96,11 +101,6 @@ def update(change):
                 raise
     refresh_local_copy()
     return result
-
-
-def read(commit, name):
-    """A file's text in a commit, or nothing when the commit lacks it."""
-    return git("show", f"{commit}:{name}") if git("ls-tree", commit, name) else ""
 
 
 def build_commit(base, message, files):
@@ -159,12 +159,12 @@ def occurrences(escapes, pattern):
 
 def verdict(row, count):
     """What a pattern's count calls for, given the last answer it got."""
+    if row["Agreed"]:
+        return "check-pending"
     if row["Declined at"]:
         if count - int(row["Declined at"]) < THRESHOLD:
             return "logged"
         return "check-failed" if row["Check"] else "propose"
-    if row["Check"] and not row["Checked at"]:
-        return "check-pending"
     if row["Check"]:
         return "check-failed" if count > int(row["Checked at"]) else "logged"
     return "propose" if count >= THRESHOLD else "logged"
@@ -215,18 +215,31 @@ def record_answer(args, escapes, patterns):
         sys.exit(f"{args.pattern} is not a pattern in the log")
     row, text = patterns[args.pattern], cell(args.text)
     count = len(occurrences(escapes, args.pattern))
+    current = verdict(row, count)
+    answered = {
+        "agree": row["Agreed"] == text,
+        "check": row["Check"] == text and not row["Agreed"] and not row["Declined"],
+        "decline": row["Declined"] == text,
+    }[args.command]
     if args.state != state(row, count):
+        if answered:
+            # An earlier try was pushed, although git reported an error.
+            return None, report(escapes, row)
         now = json.dumps(report(escapes, row), indent=2)
         sys.exit(f"{args.pattern} has changed since that state. Nothing was recorded. It is now:\n{now}")
+    # A check can ship without a proposal, so only the other two need one open.
+    if args.command != "check" and current not in ("propose", "check-failed", "check-pending"):
+        sys.exit(f"{args.pattern} has no open proposal to {args.command}")
     before = dict(row)
-    if args.command == "decline":
+    row |= {"Agreed": "", "Declined": "", "Declined at": ""}
+    if args.command == "agree":
+        row["Agreed"] = text
+    elif args.command == "decline":
         row |= {"Declined": text, "Declined at": str(count)}
-        if not row["Checked at"]:
-            # The agreed check was never built.
-            row["Check"] = ""
     else:
-        row |= {"Check": text, "Checked at": str(count) if args.command == "check" else "",
-                "Declined": "", "Declined at": ""}
+        # An escape logged between the merge and this answer counts as older
+        # than the check. That is accepted, because the next one is raised.
+        row |= {"Check": text, "Checked at": str(count)}
     message = f"Record {args.command} for {args.pattern}" if row != before else None
     return message, report(escapes, row)
 

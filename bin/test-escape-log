@@ -96,6 +96,12 @@ class Log:
         path.chmod(0o755)
         return path
 
+    def push_mid_run(self, other, args):
+        """Run a command on another machine once, between this one's fetch and push."""
+        self.hook("pre-push", f"""[ ! -e ran ] || exit 0
+touch ran
+REVIEW_LOG_DIR='{other.dir}' {shlex.join(self.command(*args))} >/dev/null""")
+
     def pushed(self, name="escapes.jsonl"):
         return self.git("show", f"main:{name}", cwd=self.remote)
 
@@ -250,9 +256,10 @@ def test_an_answer_whose_push_failed_can_be_retried(log):
 
 
 def test_an_answer_to_a_pattern_that_changed_is_refused(log):
-    seen = log.add(1)["state"]
-    changes = [lambda: log.clone().add(2, 2), lambda: log.answer("check", "a Credo rule"),
-               lambda: log.answer("agree", "a test"), lambda: log.answer("decline", "too noisy")]
+    for pr in (1, 2, 3, 4):
+        seen = log.add(pr, pr)["state"]
+    changes = [lambda: log.clone().add(5, 5), lambda: log.answer("agree", "a test"),
+               lambda: log.answer("check", "a Credo rule")]
     for change in changes:
         change()
         before = log.pushed("patterns.md")
@@ -267,9 +274,50 @@ def test_an_agreed_check_can_be_withdrawn(log):
     for pr in (1, 2, 3, 4):
         log.add(pr, pr)
     log.answer("agree", "a Credo rule")
-    assert log.answer("decline", "too noisy to build")["Check"] == ""
+    assert log.answer("decline", "too noisy to build")["Agreed"] == ""
     verdicts = [log.add(pr, pr)["verdict"] for pr in (5, 6, 7, 8)]
     assert verdicts == ["logged"] * 3 + ["propose"], verdicts
+
+
+def test_withdrawing_a_better_check_keeps_the_one_in_place(log):
+    log.add(1)
+    log.answer("check", "a Credo rule")
+    log.add(2, 2)
+    assert log.answer("agree", "a test")["verdict"] == "check-pending"
+    assert log.answer("decline", "not worth it")["Check"] == "a Credo rule"
+    assert [log.add(pr, pr)["verdict"] for pr in (3, 4, 5, 6)][-1] == "check-failed"
+
+
+def test_only_an_open_proposal_can_be_agreed_or_declined(log):
+    log.add(1)
+    for _ in range(2):
+        for command in ("agree", "decline"):
+            result = log.run(*log.answer_args(command, "a test"))
+            assert result.returncode == 1 and "no open proposal" in result.stderr, result
+        log.answer("check", "a Credo rule")
+
+
+def test_repeating_a_saved_answer_succeeds(log):
+    # The push can land although git reports an error, so a retry holds the old state.
+    for pr in (1, 2, 3, 4):
+        seen = log.add(pr, pr)["state"]
+    for command in ("decline", "agree", "check"):
+        if command == "agree":
+            for pr in (5, 6, 7, 8):
+                seen = log.add(pr, pr)["state"]
+        answer = log.answer_args(command, "the same words", seen)
+        first = log.ok(*answer)
+        assert log.ok(*answer) == first
+        seen = first["state"]
+
+
+def test_an_answer_that_loses_a_race_is_refused(log):
+    other = log.clone()
+    seen = log.add(1)["state"]
+    log.push_mid_run(other, add_args(2, 2))
+    result = log.run(*log.answer_args("check", "a Credo rule", seen))
+    assert result.returncode == 1 and "has changed" in result.stderr, result
+    assert "a Credo rule" not in log.pushed("patterns.md")
 
 
 def test_a_link_logged_under_another_pattern_needs_confirming(log):
@@ -281,22 +329,32 @@ def test_a_link_logged_under_another_pattern_needs_confirming(log):
     assert len(log.pushed().splitlines()) == 2
 
 
-def test_a_missing_file_or_a_blank_line_reads_as_empty(log):
-    log.git("rm", "-q", "patterns.md")
-    (log.dir / "escapes.jsonl").write_text("\n")
-    log.git("commit", "-q", "-a", "-m", "by hand")
+def test_an_empty_repo_or_a_blank_line_reads_as_empty(log):
+    log.git("rm", "-q", "patterns.md", "escapes.jsonl")
+    log.git("commit", "-q", "--allow-empty", "-m", "by hand")
     log.git("push", "-q")
     assert log.ok("patterns") == []
     assert log.add(1)["occurrences"] == 1
+    with (log.dir / "escapes.jsonl").open("a") as file:
+        file.write("\n")
+    log.git("commit", "-q", "-a", "-m", "by hand")
+    log.git("push", "-q")
+    assert log.add(2, 2)["occurrences"] == 2
+
+
+def test_one_missing_file_stops_the_log(log):
+    log.add(1)
+    log.git("rm", "-q", "patterns.md")
+    log.git("commit", "-q", "-m", "by hand")
+    log.git("push", "-q")
+    result = log.run(*add_args(2, 2))
+    assert result.returncode == 1 and "patterns.md is missing" in result.stderr, result
+    assert len(log.pushed().splitlines()) == 1
 
 
 def test_a_push_from_elsewhere_mid_run_is_absorbed(log):
     other = log.clone()
-    # The hook runs after the pull and before the push, once.
-    log.hook("pre-push", f"""[ ! -e ran ] || exit 0
-touch ran
-for name in $(git rev-parse --local-env-vars); do unset "$name"; done
-REVIEW_LOG_DIR='{other.dir}' {shlex.join(log.command(*add_args(1)))} >/dev/null""")
+    log.push_mid_run(other, add_args(1))
     assert log.add(2, 2)["occurrences"] == 2
     assert len(log.pushed().splitlines()) == 2
     assert log.add(3, 3)["occurrences"] == 3

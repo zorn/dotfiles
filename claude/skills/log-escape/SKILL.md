@@ -63,7 +63,7 @@ Record the answer as soon as it comes, so that no other session asks again. Pass
 ~/.claude/skills/log-escape/scripts/escape_log.py decline swallowed-failure "too noisy to flag" --state 1a2b3c4d
 ```
 
-When an agreed check merges, get the current `state` from `patterns`, and run the `agree` command again with `check` in place of `agree`. From then on, the next escape of that pattern reads `check-failed`. A declined pattern stays quiet until it has four more occurrences. To withdraw an agreed check, decline it.
+When an agreed check merges, get the pattern's current row from `patterns`. If its `Agreed` still names that check, run the `agree` command again with `check` in place of `agree` and the row's `state`. If not, another session changed the answer, so ask the user first. From then on, the next escape of that pattern reads `check-failed`. A declined pattern stays quiet until it has four more occurrences. To withdraw an agreed check, decline it.
 
 When the script says that the pattern has changed, show the user what it is now, and ask again. Never pass the new `state` with an answer the user gave to the old one, unless only the count moved.
 
