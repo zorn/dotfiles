@@ -93,7 +93,7 @@ It emits one line per new inline review comment, review summary, or PR comment, 
 
 **Evaluate every comment before acting on it. Copilot is a reviewer, not an authority** — it does not know this repo's conventions and has been confidently wrong about them. Declining a comment is a legitimate outcome; ignoring one is not.
 
-Hand off to `log-escape` with every comment you confirmed as a real problem. It decides which ones the step 4 reviews could have caught, and logs those. Do this before you reply, because a resumed session skips a thread that already has your reply.
+Then run steps 1 and 2 of `log-escape` on every comment you confirmed as a real problem. They decide which ones the step 4 reviews could have caught, and log those. Do this before you reply, because a resumed session skips a thread that already has your reply. When logging fails, reply anyway, and put the error in the step 7 report.
 
 Reply in each thread:
 
@@ -105,9 +105,11 @@ Write the body to a file and pass it with `$(cat …)` — an inline body loses 
 
 A reply is a sentence or two saying what you did or why you did not. "Fixed in `<sha>`" is complete; so is a declined finding with its reason. An unanswered thread reads as one you missed.
 
+Once every thread has a reply, act on the logged verdicts as step 3 of `log-escape` says.
+
 ## 7. Done
 
-The work is done when every review thread has a reply, the escapes are logged, checks are green, and the branch is pushed.
+The work is done when every review thread has a reply, the escapes are logged or their error is reported, checks are green, and the branch is pushed.
 
 Report which comments you applied, which you declined, and which you logged as escapes. Include any check that `log-escape` proposes. A summary listing only the fixes hides the judgment calls, and those are the ones worth the user's attention.
 

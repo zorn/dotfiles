@@ -179,7 +179,9 @@ def test_a_new_pattern_shows_the_ones_it_could_repeat(log):
     log.add(1)
     result = log.add(2, 2, pattern="swallowed-error")
     assert list(result["other_patterns"]) == ["swallowed-failure"], result
-    assert "other_patterns" not in log.add(3, 3)
+    args = add_args(3, 3)
+    del args[args.index("--description"):args.index("--description") + 2]
+    assert "other_patterns" not in log.ok(*args)
 
 
 def test_an_empty_repo_or_a_blank_line_reads_as_empty(log):
@@ -259,8 +261,10 @@ def test_another_problem_behind_a_link_is_logged_and_shown(log):
 
 def test_a_retry_repeats_the_warnings(log):
     log.seed(1)
+    other = log.clone()
     for recorded in (True, False):
         result = log.add(1, pattern="stale-read")
+        other.add(2, 2, pattern="stale-read")
         assert result["recorded"] is recorded
         assert [escape["pattern"] for escape in result["same_link"]] == ["swallowed-failure"], result
         assert list(result["other_patterns"]) == ["swallowed-failure"], result

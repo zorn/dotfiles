@@ -205,7 +205,8 @@ def add(args, escapes, patterns):
     same_link = [other for other in escapes if other["link"] == args.link and not same(other)]
     if same_link:
         warnings["same_link"] = same_link
-    if sum(other["pattern"] == args.pattern for other in escapes) == 1:
+    if args.description:
+        # The caller took the pattern for a new one.
         warnings["other_patterns"] = {
             name: row["Description"] for name, row in patterns.items() if name != args.pattern}
     message = f"Log {args.pattern} in {args.repo}" if recorded else None
