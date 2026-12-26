@@ -42,7 +42,9 @@
 #                which makes it the failure most worth automating. It also
 #                runs bin/test-mix-lock-parser, here because it is Python. A
 #                change that parser drops is a dependency the update PR
-#                never mentions.
+#                never mentions. bin/test-escape-log runs here for the
+#                same reason. An escape that script drops or miscounts is a
+#                pattern nobody is asked about.
 #   link       — bin/test-link, which runs bin/link against a throwaway HOME.
 #                The settings build must never overwrite a change made in
 #                Claude Code's UI, and nothing else would notice if it did.
@@ -116,8 +118,8 @@ selected workflows && require actionlint 'brew install actionlint' \
   'https://github.com/rhysd/actionlint/blob/main/docs/install.md'
 selected shell && require shellcheck 'brew install shellcheck' \
   'https://github.com/koalaman/shellcheck#installing'
-# bin/check-skills and bin/test-mix-lock-parser are Python, which is why
-# python3 is a tool this needs. They have no third-party dependencies, so a
+# bin/check-skills, bin/test-mix-lock-parser and bin/test-escape-log are
+# Python, which is why python3 is a tool this needs. They have no third-party dependencies, so a
 # stock interpreter is the whole requirement.
 selected skills && require python3 'brew install python' \
   'https://www.python.org/downloads/'
@@ -224,6 +226,9 @@ check_skills() {
 
   printf '\n==> test-mix-lock-parser: dependency changes read from a lock diff\n'
   ./bin/test-mix-lock-parser || failed=1
+
+  printf '\n==> test-escape-log: review misses recorded and counted\n'
+  ./bin/test-escape-log || failed=1
   return "$failed"
 }
 
@@ -271,6 +276,8 @@ advise() {
       printf 'with a mangled description. Nothing at runtime reports either one.\n' >&2
       printf 'A test-mix-lock-parser failure means a dependency update PR could\n' >&2
       printf 'leave out a change, or describe it wrongly.\n' >&2
+      printf 'A test-escape-log failure means a review miss could go\n' >&2
+      printf 'unrecorded, or its pattern could recur without a word.\n' >&2
       ;;
     link)
       printf 'A test-link failure means bin/link could overwrite a change made in\n' >&2

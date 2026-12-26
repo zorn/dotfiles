@@ -1,5 +1,7 @@
 # Re-Review the Fix Commits
 
+> **Update:** the escaped-defect log described below as not ported now exists here, as the [`log-escape` skill](../../claude/skills/log-escape/SKILL.md).
+
 `/implement` reviews a change twice before its pull request opens, with `/diff-review` and then `/code-review high`. It now also re-reviews only the commits that fixed those reviews' findings, in a fresh subagent. When that range has a write path, the re-review also runs `/diff-review`'s Multi-user axis on it. We did not run `/code-review` a second time over the whole branch. The bugs that got through sat in the fix commits, and the same reviewer over the same diff would likely repeat the same blind spots.
 
 ## Consequences & Tradeoffs

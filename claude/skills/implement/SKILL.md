@@ -103,11 +103,13 @@ Write the body to a file and pass it with `$(cat …)` — an inline body loses 
 
 A reply is a sentence or two saying what you did or why you did not. "Fixed in `<sha>`" is complete; so is a declined finding with its reason. An unanswered thread reads as one you missed.
 
+Then hand off to `log-escape` with every comment you confirmed as a real problem. It decides which ones the step 4 reviews could have caught, and logs those.
+
 ## 7. Done
 
-The work is done when every review thread has a reply, checks are green, and the branch is pushed.
+The work is done when every review thread has a reply, the escapes are logged, checks are green, and the branch is pushed.
 
-Report which comments you applied and which you declined. A summary listing only the fixes hides the judgment calls, and those are the ones worth the user's attention.
+Report which comments you applied, which you declined, and which you logged as escapes. Include any check that `log-escape` proposes. A summary listing only the fixes hides the judgment calls, and those are the ones worth the user's attention.
 
 Say what the change needs beyond merging — a re-link, a reload, a restart, or a doc that now describes it wrongly — or that it needs nothing. The user should not have to ask.
 
