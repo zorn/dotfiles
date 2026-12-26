@@ -12,7 +12,7 @@ The log is a private repo at `~/ProjectRepos/review-log`. Change it only through
 
 Take each review comment, or the bug you were given, and apply the definition:
 
-- **Log** a comment you confirmed as a real problem, from Copilot or a person, whether or not the fix has landed. Log a bug found after merge.
+- **Log** a comment from Copilot or a person that you confirmed as a real problem, whether or not the fix has landed. Log a bug found after merge.
 - **Leave out** a nit, a declined comment, and anything `/diff-review` or `/code-review` caught before the pull request opened. Leave out a finding that needed outside context, such as product intent, an unwritten preference, or production data.
 
 When you cannot say which line of the diff or the repo gives the problem away, leave it out. A loose reading turns the log into a list of everything a reviewer said.
@@ -30,12 +30,14 @@ List the patterns first, with `~/.claude/skills/log-escape/scripts/escape_log.py
   --link https://github.com/zorn/flick/pull/372#discussion_r123
 ```
 
-- `--caught-by` is `copilot`, `person`, or `after-merge`. For `after-merge`, link the issue or the commit that fixed the bug, and pass `--pr` only when you know which pull request brought it in.
+- `--caught-by` is `copilot`, `person`, or `after-merge`. For `after-merge`, link the bug's issue. Link the commit that fixed it only when there is no issue, so that two sessions do not count one bug twice. Pass `--pr` only when you know which pull request brought it in.
 - `--description` is required for a new pattern: one line that says what the mistake is. The result then lists `other_patterns`. When one of them names the same mistake, tell the user, because the count is now split.
 - `--fix-commit` marks code that came from a commit that fixed an earlier review finding.
 - `--date` is the day the escape was caught. It defaults to today.
 
-When the script fails, run the same command again. It does not log the same escape twice. When it says that a link is already logged, read the entry it shows. Pass `--same-link` only when yours is a different problem behind the same link. After a second failure, stop and give the user the error.
+When the result lists `same_link`, the link was logged before. If an entry there is the same problem in other words, tell the user, because it now counts twice.
+
+When the script fails, run the same command again. It does not log the same escape twice. After a second failure, stop and give the user the error.
 
 This step is done when every escape has a printed result.
 
@@ -44,11 +46,10 @@ This step is done when every escape has a printed result.
 Each result carries the pattern's `verdict`:
 
 - **`logged`**: nothing to do.
-- **`check-pending`**: a check was agreed but has not been recorded as shipped. Tell the user, in case it was forgotten.
 - **`propose`**: the pattern has recurred enough to need a check.
-- **`check-failed`**: the pattern escaped again although it has a check. Read that check, and propose a better one. When the pull request was opened before the check shipped, say so, because the check had no chance to run.
+- **`check-failed`**: the pattern escaped again although it has a check. Read that check, and propose a better one. When the check had not shipped before the pull request opened, say so instead, because it had no chance to run.
 
-For `propose` and `check-failed`, read the escapes behind `links`. Then propose the first of these that would have caught them:
+For `propose` and `check-failed`, read the links in `escapes`. Then propose the first of these that would have caught them:
 
 1. An automated check: a linter rule, a test, or a CI step.
 2. A line in the `diff-review` skill. Word it generically, because that repo is public.
@@ -56,15 +57,13 @@ For `propose` and `check-failed`, read the escapes behind `links`. Then propose 
 
 Present the proposal with its evidence, and wait. Change nothing until the user agrees.
 
-Record the answer as soon as it comes, so that no other session asks again. Pass the `state` from the result the user answered:
+Record the answer as soon as it comes, so that no other session asks again. Record a yes as `check` right away, not when the check merges, because that later step is easy to forget:
 
 ```
-~/.claude/skills/log-escape/scripts/escape_log.py agree swallowed-failure "diff-review: Swallowed failure" --state 1a2b3c4d
-~/.claude/skills/log-escape/scripts/escape_log.py decline swallowed-failure "too noisy to flag" --state 1a2b3c4d
+~/.claude/skills/log-escape/scripts/escape_log.py check swallowed-failure "diff-review: Swallowed failure"
+~/.claude/skills/log-escape/scripts/escape_log.py decline swallowed-failure "too noisy to flag"
 ```
 
-When an agreed check merges, get the pattern's current row from `patterns`. If its `Agreed` still names that check, run the `agree` command again with `check` in place of `agree` and the row's `state`. If not, another session changed the answer, so ask the user first. From then on, the next escape of that pattern reads `check-failed`. A declined pattern stays quiet until it has four more occurrences. To withdraw an agreed check, decline it.
-
-When the script says that the pattern has changed, show the user what it is now, and ask again. Never pass the new `state` with an answer the user gave to the old one, unless only the count moved.
+A declined pattern stays quiet until it has recurred enough to be proposed again. When an agreed check is dropped before it ships, record a `decline`.
 
 This step is done when every proposal has a recorded answer, or is in front of the user.

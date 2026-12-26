@@ -42,9 +42,9 @@
 #                which makes it the failure most worth automating. It also
 #                runs bin/test-mix-lock-parser, here because it is Python. A
 #                change that parser drops is a dependency the update PR
-#                never mentions. bin/test-escape-log runs here for the
-#                same reason. If it drops or miscounts a review miss,
-#                nobody is asked about the pattern.
+#                never mentions. bin/test-escape-log is Python too. A
+#                review miss that its script drops or miscounts is a
+#                pattern nobody is asked about.
 #   link       — bin/test-link, which runs bin/link against a throwaway HOME.
 #                The settings build must never overwrite a change made in
 #                Claude Code's UI, and nothing else would notice if it did.
@@ -118,9 +118,8 @@ selected workflows && require actionlint 'brew install actionlint' \
   'https://github.com/rhysd/actionlint/blob/main/docs/install.md'
 selected shell && require shellcheck 'brew install shellcheck' \
   'https://github.com/koalaman/shellcheck#installing'
-# bin/check-skills, bin/test-mix-lock-parser and bin/test-escape-log are
-# Python, which is why python3 is a tool this needs. They have no
-# third-party dependencies, so a stock interpreter is the whole requirement.
+# This section's scripts are Python with no third-party dependencies, so a
+# stock python3 is enough.
 selected skills && require python3 'brew install python' \
   'https://www.python.org/downloads/'
 # bin/link builds ~/.claude/settings.json with jq, so bin/test-link needs it.
