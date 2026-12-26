@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Record an escape in the review log, and say whether its pattern is due a check.
+"""Record an escape in the review log, and say whether its pattern needs a check.
 
 The log is a git repo holding two files. This script writes both, then commits
 and pushes, so no agent edits them or counts by hand:
@@ -24,11 +24,13 @@ from pathlib import Path
 
 LOG_DIR = Path(os.environ.get("REVIEW_LOG_DIR") or Path.home() / "ProjectRepos/review-log")
 ESCAPES, PATTERNS = "escapes.jsonl", "patterns.md"
-# Each "at" column holds the pattern's occurrence count when that answer came.
+# Each "at" column holds the occurrence count when the check shipped or the
+# proposal was declined. A check with no count is agreed but has not shipped.
 COLUMNS = ["Pattern", "Description", "Check", "Checked at", "Declined", "Declined at"]
 # Occurrences before a pattern is worth a proposal.
 THRESHOLD = 4
 LOCK_SECONDS = 120
+PUSH_ATTEMPTS = 3
 
 
 def git(*args):
@@ -39,7 +41,7 @@ def git(*args):
 
 @contextlib.contextmanager
 def locked_log():
-    """Hold the log for one change, starting from what is on the remote."""
+    """Hold the log against other agents on this machine."""
     if not (LOG_DIR / ".git").is_dir():
         sys.exit(f"No log at {LOG_DIR}. Run: gh repo clone zorn/review-log {LOG_DIR}")
     with (LOG_DIR / ".git/escape-log.lock").open("w") as lock:
@@ -53,28 +55,55 @@ def locked_log():
                 if time.monotonic() > deadline:
                     sys.exit("Another agent has held the log too long. Nothing was logged.")
                 time.sleep(0.05)
-        if git("status", "--porcelain"):
-            sys.exit(f"{LOG_DIR} has uncommitted changes. Nothing was logged.")
-        try:
-            git("pull", "-q", "--rebase")
-        except subprocess.SubprocessError:
-            # Does nothing when the pull failed before it began a rebase.
-            subprocess.run(["git", "-C", str(LOG_DIR), "rebase", "--abort"], capture_output=True)
-            raise
         yield
-        # Also sends a commit that an earlier run could not push.
-        git("push", "-q")
+
+
+def changed():
+    return git("status", "--porcelain", "--untracked-files=no")
+
+
+def update(change):
+    """Apply a change to the latest log and push it, or leave the log as it was.
+
+    A failed push undoes the commit. A commit left behind would conflict with
+    entries from another machine, and block every later run.
+    """
+    if not git("branch", "--show-current"):
+        sys.exit(f"{LOG_DIR} is not on a branch, so a rebase may be in progress. Nothing was logged.")
+    if changed():
+        sys.exit(f"{LOG_DIR} has uncommitted changes, from a hand edit or a run that was killed. "
+                 f"Nothing was logged. Read them with: git -C {LOG_DIR} diff HEAD\n"
+                 f"To discard them: git -C {LOG_DIR} restore --staged --worktree {ESCAPES} {PATTERNS}")
+    for attempts_left in reversed(range(PUSH_ATTEMPTS)):
+        git("pull", "-q", "--ff-only")
+        if git("rev-list", "@{upstream}..HEAD"):
+            # An earlier run was killed between its commit and its push.
+            git("push", "-q")
+        message, result = change()
+        if not changed():
+            return result
+        try:
+            git("commit", "-q", "-m", message, "--", ESCAPES, PATTERNS)
+        except subprocess.SubprocessError:
+            git("restore", "--staged", "--worktree", "--", ESCAPES, PATTERNS)
+            raise
+        try:
+            git("push", "-q")
+            return result
+        except subprocess.SubprocessError:
+            # Unlike --hard, --keep refuses to touch an uncommitted edit.
+            git("reset", "-q", "--keep", "HEAD~1")
+            if not attempts_left:
+                raise
 
 
 def read_escapes():
-    path = LOG_DIR / ESCAPES
-    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+    return [json.loads(line) for line in (LOG_DIR / ESCAPES).read_text().splitlines()]
 
 
 def read_patterns():
     """The table's rows by pattern name, each a dict keyed by column."""
-    path = LOG_DIR / PATTERNS
-    lines = path.read_text().splitlines() if path.exists() else []
+    lines = (LOG_DIR / PATTERNS).read_text().splitlines()
     rows = [[cell.strip() for cell in line.strip("|").split("|")]
             for line in lines if line.startswith("|")]
     # The first two rows are the header and its rule.
@@ -94,11 +123,7 @@ def cell(text):
 
 
 def occurrences(escapes, pattern):
-    """The escapes of a pattern, grouped by what counts as one occurrence.
-
-    That is a pull request, however many comments it drew, or one bug found
-    after merge.
-    """
+    """A pattern's escapes by occurrence: one pull request, or one bug found after merge."""
     groups = {}
     for escape in escapes:
         if escape["pattern"] == pattern:
@@ -108,21 +133,14 @@ def occurrences(escapes, pattern):
     return groups
 
 
-def commit(message):
-    try:
-        git("add", ESCAPES, PATTERNS)
-        git("commit", "-q", "-m", message)
-    except subprocess.SubprocessError:
-        git("reset", "-q", "--hard")
-        raise
-
-
 def verdict(row, count):
     """What a pattern's count calls for, given the last answer it got."""
     if row["Declined at"]:
         if count - int(row["Declined at"]) < THRESHOLD:
             return "logged"
         return "check-failed" if row["Check"] else "propose"
+    if row["Check"] and not row["Checked at"]:
+        return "check-pending"
     if row["Check"]:
         return "check-failed" if count > int(row["Checked at"]) else "logged"
     return "propose" if count >= THRESHOLD else "logged"
@@ -138,12 +156,16 @@ def report(escapes, row, **extra):
 
 def add(args):
     escapes, patterns = read_escapes(), read_patterns()
-    if any((e["link"], e["pattern"]) == (args.link, args.pattern) for e in escapes):
-        return report(escapes, patterns[args.pattern], recorded=False)
+    for escape in escapes:
+        if escape["link"] == args.link:
+            return None, report(escapes, patterns[escape["pattern"]], recorded=False)
+    extra = {"recorded": True}
     if args.pattern not in patterns:
+        others = {name: row["Description"] for name, row in patterns.items()}
         if not args.description:
-            known = "".join(f"\n  {n}: {row['Description']}" for n, row in sorted(patterns.items()))
+            known = "".join(f"\n  {name}: {text}" for name, text in others.items())
             sys.exit(f"{args.pattern} is a new pattern. Pass --description, or use one of these:{known}")
+        extra["other_patterns"] = others
         patterns[args.pattern] = dict.fromkeys(COLUMNS, "") | {
             "Pattern": args.pattern, "Description": cell(args.description)}
 
@@ -154,23 +176,35 @@ def add(args):
     })
     (LOG_DIR / ESCAPES).write_text("".join(json.dumps(e) + "\n" for e in escapes))
     write_patterns(patterns)
-    commit(f"Log {args.pattern} in {args.repo}")
-    return report(escapes, patterns[args.pattern], recorded=True)
+    return f"Log {args.pattern} in {args.repo}", report(escapes, patterns[args.pattern], **extra)
 
 
-def answer(args):
-    """Record that a pattern got a check, or that its proposal was declined."""
+def record_answer(args):
+    """Record that a check was agreed or has shipped, or that a proposal was declined."""
     escapes, patterns = read_escapes(), read_patterns()
     if args.pattern not in patterns:
         sys.exit(f"{args.pattern} is not a pattern in the log")
-    row, count = patterns[args.pattern], str(len(occurrences(escapes, args.pattern)))
-    if args.command == "check":
-        row |= {"Check": cell(args.text), "Checked at": count, "Declined": "", "Declined at": ""}
+    row, text = patterns[args.pattern], cell(args.text)
+    count, extra = len(occurrences(escapes, args.pattern)), {}
+    if args.command == "decline":
+        if row["Declined"] == text:
+            return None, report(escapes, row)
+        if verdict(row, count) not in ("propose", "check-failed"):
+            sys.exit(f"{args.pattern} has no open proposal to decline. Its row now reads: {row}")
+        row |= {"Declined": text, "Declined at": str(count)}
     else:
-        row |= {"Declined": cell(args.text), "Declined at": count}
+        if row["Check"] not in ("", text):
+            extra["replaced"] = row["Check"]
+        shipped = args.command == "check"
+        row |= {"Check": text, "Checked at": str(count) if shipped else "",
+                "Declined": "", "Declined at": ""}
     write_patterns(patterns)
-    commit(f"Record the {args.command} for {args.pattern}")
-    return report(escapes, row)
+    return f"Record {args.command} for {args.pattern}", report(escapes, row, **extra)
+
+
+def list_patterns(_args):
+    escapes = read_escapes()
+    return None, [report(escapes, row) for row in read_patterns().values()]
 
 
 def matching(pattern, example):
@@ -200,11 +234,13 @@ def parse_args():
     command.add_argument("--link", required=True)
     command.add_argument("--fix-commit", action="store_true")
     command.add_argument("--date", type=iso_date, default=datetime.date.today().isoformat())
-    for name, meaning in (("check", "what now catches the pattern"), ("decline", "why not")):
+    for name, meaning in (("agree", "the check that will catch it"),
+                          ("check", "the check that now catches it"), ("decline", "why not")):
         command = commands.add_parser(name)
-        command.set_defaults(run=answer)
+        command.set_defaults(run=record_answer)
         command.add_argument("pattern")
         command.add_argument("text", help=meaning)
+    commands.add_parser("patterns").set_defaults(run=list_patterns)
     args = parser.parse_args()
     if args.command == "add" and args.pr is None and args.caught_by != "after-merge":
         parser.error("--pr is required unless --caught-by is after-merge")
@@ -215,7 +251,7 @@ def main():
     args = parse_args()
     try:
         with locked_log():
-            result = args.run(args)
+            result = update(lambda: args.run(args))
     except subprocess.SubprocessError as error:
         detail = (getattr(error, "stderr", None) or str(error)).strip()
         sys.exit(f"{detail}\nThe log may not be saved. Run the same command again.")
