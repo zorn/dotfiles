@@ -141,7 +141,7 @@ assert_says 'session start names a failed step and its exit status' 'postgres se
 assert_says 'session start tells the agent not to repair the setup' \
   'Do not try to repair the setup yourself.'
 # shellcheck disable=SC2016
-assert_says 'session start names the command that reruns setup' '`wt hook pre-start && wt hook post-start`'
+assert_says 'session start names the command that reruns setup' 'they can run `wt hook post-start`'
 assert_says 'session start reports the finished step beside a failed one' \
   'other post-start succeeded'
 
