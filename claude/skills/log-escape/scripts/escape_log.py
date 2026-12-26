@@ -151,8 +151,13 @@ def occurrences(escapes, pattern):
     groups = {}
     for escape in escapes:
         if escape["pattern"] == pattern:
-            after_merge = escape["caught_by"] == "after-merge"
-            key = (escape["link"], escape["summary"]) if after_merge else (escape["repo"], escape["pr"])
+            if escape["caught_by"] != "after-merge":
+                key = (escape["repo"], escape["pr"])
+            elif "/issues/" in escape["link"]:
+                key = escape["link"]
+            else:
+                # One commit can fix several bugs.
+                key = (escape["link"], escape["summary"])
             groups.setdefault(key, []).append(escape)
     return groups
 
@@ -182,22 +187,29 @@ def add(args, escapes, patterns):
         "pattern": args.pattern, "summary": args.summary, "link": args.link,
         "fix_commit": args.fix_commit,
     }
-    same_link = [other for other in escapes if other["link"] == args.link]
-    if any((other["pattern"], other["summary"]) == (args.pattern, args.summary) for other in same_link):
-        return None, report(escapes, patterns[args.pattern], recorded=False)
-    extra = {"recorded": True}
-    if same_link:
-        extra["same_link"] = same_link
+    def same(other):
+        return all(other[key] == escape[key] for key in ("link", "pattern", "summary"))
+
+    recorded = not any(same(other) for other in escapes)
     if args.pattern not in patterns:
-        others = {name: row["Description"] for name, row in patterns.items()}
         if not args.description:
-            known = "".join(f"\n  {name}: {text}" for name, text in others.items())
+            known = "".join(f"\n  {name}: {row['Description']}" for name, row in patterns.items())
             sys.exit(f"{args.pattern} is a new pattern. Pass --description, or use one of these:{known}")
-        extra["other_patterns"] = others
         patterns[args.pattern] = dict.fromkeys(COLUMNS, "") | {
             "Pattern": args.pattern, "Description": cell(args.description)}
-    escapes.append(escape)
-    return f"Log {args.pattern} in {args.repo}", report(escapes, patterns[args.pattern], **extra)
+    if recorded:
+        escapes.append(escape)
+
+    # A retry repeats these warnings, because the first try may not have shown them.
+    warnings = {}
+    same_link = [other for other in escapes if other["link"] == args.link and not same(other)]
+    if same_link:
+        warnings["same_link"] = same_link
+    if sum(other["pattern"] == args.pattern for other in escapes) == 1:
+        warnings["other_patterns"] = {
+            name: row["Description"] for name, row in patterns.items() if name != args.pattern}
+    message = f"Log {args.pattern} in {args.repo}" if recorded else None
+    return message, report(escapes, patterns[args.pattern], recorded=recorded, **warnings)
 
 
 def record_answer(args, escapes, patterns):
@@ -213,6 +225,8 @@ def record_answer(args, escapes, patterns):
         row |= {"Check": text, "Checked at": count, "Declined": "", "Declined at": ""}
     else:
         row |= {"Declined": text, "Declined at": count}
+        if args.drop_check:
+            row |= {"Check": "", "Checked at": ""}
     message = f"Record {args.command} for {args.pattern}" if row != before else None
     return message, report(escapes, row)
 
@@ -256,6 +270,8 @@ def parse_args():
         command.set_defaults(run=record_answer)
         command.add_argument("pattern")
         command.add_argument("text", help=meaning)
+    command.add_argument("--drop-check", action="store_true",
+                         help="the agreed check will not ship, so clear it")
     command = commands.add_parser("patterns")
     command.set_defaults(run=list_patterns)
     command.add_argument("--repo", help="show only this repo's patterns, with their escapes")

@@ -93,6 +93,8 @@ It emits one line per new inline review comment, review summary, or PR comment, 
 
 **Evaluate every comment before acting on it. Copilot is a reviewer, not an authority** — it does not know this repo's conventions and has been confidently wrong about them. Declining a comment is a legitimate outcome; ignoring one is not.
 
+Hand off to `log-escape` with every comment you confirmed as a real problem. It decides which ones the step 4 reviews could have caught, and logs those. Do this before you reply, because a resumed session skips a thread that already has your reply.
+
 Reply in each thread:
 
 ```
@@ -102,8 +104,6 @@ gh api repos/<owner>/<repo>/pulls/<pr>/comments/<comment-id>/replies -f body="$(
 Write the body to a file and pass it with `$(cat …)` — an inline body loses backticks in fish, silently.
 
 A reply is a sentence or two saying what you did or why you did not. "Fixed in `<sha>`" is complete; so is a declined finding with its reason. An unanswered thread reads as one you missed.
-
-Then hand off to `log-escape` with every comment you confirmed as a real problem. It decides which ones the step 4 reviews could have caught, and logs those.
 
 ## 7. Done
 

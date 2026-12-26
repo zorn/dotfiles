@@ -35,7 +35,7 @@ List the patterns first, with `~/.claude/skills/log-escape/scripts/escape_log.py
 - `--fix-commit` marks code that came from a commit that fixed an earlier review finding.
 - `--date` is the day the escape was caught. It defaults to today.
 
-When the result lists `same_link`, the link was logged before. If an entry there is the same problem in other words, tell the user, because it now counts twice.
+When the result lists `same_link`, the link was logged before. If an entry there is the same problem in other words, tell the user, because it may now count twice.
 
 When the script fails, run the same command again. It does not log the same escape twice. After a second failure, stop and give the user the error.
 
@@ -57,13 +57,13 @@ For `propose` and `check-failed`, read the links in `escapes`. Then propose the 
 
 Present the proposal with its evidence, and wait. Change nothing until the user agrees.
 
-Record the answer as soon as it comes, so that no other session asks again. Record a yes as `check` right away, not when the check merges, because that later step is easy to forget:
+After a yes, build the check, or open an issue for it in the repo that owns it when that is not the repo you are working in. Then record the answer, so that no other session asks again. Record a yes as `check` with the link to that issue or pull request, and do not wait for it to merge, because that later step is easy to forget:
 
 ```
-~/.claude/skills/log-escape/scripts/escape_log.py check swallowed-failure "diff-review: Swallowed failure"
+~/.claude/skills/log-escape/scripts/escape_log.py check swallowed-failure "diff-review: Swallowed failure, https://github.com/zorn/dotfiles/issues/170"
 ~/.claude/skills/log-escape/scripts/escape_log.py decline swallowed-failure "too noisy to flag"
 ```
 
-A declined pattern stays quiet until it has recurred enough to be proposed again. When an agreed check is dropped before it ships, record a `decline`.
+A declined pattern stays quiet until it has recurred enough to be proposed again. When an agreed check is dropped before it ships, record a `decline` with `--drop-check`. If it had replaced an older check that still runs, record that one again with `check`.
 
-This step is done when every proposal has a recorded answer, or is in front of the user.
+This step is done when every proposal is in front of the user, or has a recorded answer with its check built or filed.
