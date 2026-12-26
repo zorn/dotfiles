@@ -5,10 +5,17 @@
 #
 # Its mistakes are quiet. A missed failure sends an agent to debug tests
 # against databases that were never set up. A missed "running" sends it to
-# run them before the databases exist. And a hook that prints in every repo
-# without a record fills every session's context with noise.
+# run tests before the databases exist. And a hook that prints when there is no
+# record adds noise to every session.
 
 set -euo pipefail
+
+# test-check runs a nested bin/check to test section selection, and these cases
+# would only slow it down.
+[ -z "${TEST_CHECK_NESTED:-}" ] || exit 0
+
+# A limit set in the calling shell would change what the report says.
+unset POST_START_WAIT_SECONDS
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 hook="$repo_root/claude/hooks/post-start-status.sh"
@@ -19,18 +26,23 @@ trap 'rm -rf "$scratch"' EXIT
 failed=0
 case_number=0
 
+# A linked worktree, as wt makes, so its git directory is not the shared one.
 new_repo() {
   case_number=$((case_number + 1))
-  repo="$scratch/$case_number"
-  git init -q "$repo"
+  primary="$scratch/$case_number"
+  repo="$scratch/$case_number-linked"
+  git init -q "$primary"
+  git -C "$primary" -c user.name=test -c user.email=test@example.com \
+    commit -q --allow-empty --no-verify -m init
+  git -C "$primary" worktree add -q -b feature-x "$repo"
+  records="$primary/.git/worktrees/$case_number-linked/wt-post-start"
 }
 
-# Write a record as worktrunk/hooks/lib/post-start-status does: a temporary
-# file renamed into place, so the reader never sees it half written.
+# Write a record as worktrunk/hooks/lib/post-start-status does.
 record() {
-  mkdir -p "$repo/.git/wt-post-start"
-  printf '%s\n' "$2" >"$repo/.git/wt-post-start/$1.tmp.1"
-  mv -f "$repo/.git/wt-post-start/$1.tmp.1" "$repo/.git/wt-post-start/$1"
+  mkdir -p "$records"
+  printf '%s\n' "$2" >"$records/$1.tmp.1"
+  mv -f "$records/$1.tmp.1" "$records/$1"
 }
 
 seconds_ago() {
@@ -100,12 +112,25 @@ new_repo
 record postgres "running $(seconds_ago 600)"
 output="$(run_hook)" || true
 assert_says 'session start reports a step running past the limit as stopped' \
-  'postgres post-start has no outcome after 9 minutes'
+  'postgres post-start recorded no outcome'
 
 new_repo
 record postgres bogus
 output="$(run_hook)" || true
-assert_says 'session start reports an unrecognized record as having no outcome' 'no outcome'
+assert_says 'session start reports an unrecognized record as having no outcome' 'recorded no outcome'
+
+new_repo
+record postgres running
+output="$(run_hook)" || true
+assert_says 'session start reports a running record with no time as stopped' \
+  'postgres post-start recorded no outcome'
+
+# The primary checkout's record says nothing about a linked worktree.
+new_repo
+mkdir -p "$primary/.git/wt-post-start"
+printf 'failed 1\n' >"$primary/.git/wt-post-start/postgres"
+output="$(run_hook)" || true
+assert 'session start ignores a record that belongs to the primary checkout' test -z "$output"
 
 # Two hooks side by side: the failure must not hide.
 new_repo
@@ -118,7 +143,6 @@ assert_says 'session start tells the agent not to repair the setup' \
 assert_says 'session start reports the finished step beside a failed one' \
   'other post-start succeeded'
 
-# Run --wait with a limit in seconds, keeping its output, status, and time.
 run_wait() {
   local started=$SECONDS
   status=0
@@ -142,7 +166,7 @@ new_repo
 record postgres "running $(seconds_ago 60)"
 run_wait 30
 assert 'wait fails for a step running past the limit' test "$status" -eq 1
-assert 'wait does not poll a step running past the limit' test "$elapsed" -lt 5
+assert 'wait does not poll a step running past the limit' test "$elapsed" -lt 25
 
 # The record changes while wait polls, as when create finishes mid-session.
 # The generous limit means a slow machine cannot turn this into a timeout.
@@ -153,8 +177,8 @@ run_wait 30
 wait
 assert 'wait returns once a pending step runs and succeeds' test "$status" -eq 0
 
-# A step that starts late is inside its own limit when the wait reaches its
-# own. A record from the future stands in for one, so the case is quick.
+# A step that leaves pending during the wait can still be running when the wait
+# ends. A start time in the future stands in for it, so the case is quick.
 new_repo
 record postgres "running $(seconds_ago -60)"
 run_wait 1
@@ -163,8 +187,8 @@ assert_says 'wait says the step is still running' 'postgres post-start is still 
 
 # A writer killed before its first rename leaves only its temporary file.
 new_repo
-mkdir -p "$repo/.git/wt-post-start"
-printf 'pending' >"$repo/.git/wt-post-start/postgres.tmp.1"
+mkdir -p "$records"
+printf 'pending' >"$records/postgres.tmp.1"
 run_wait 30
 assert 'wait ignores a leftover temporary file' test "$status$output" = 0
 

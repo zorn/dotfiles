@@ -14,8 +14,7 @@
 # run in the worktree falls back to the primary database and migrates it.
 #
 # `names` marks `create` as pending, and `create` records how it went, through
-# lib/post-start-status. That is how an agent in the worktree learns that setup
-# failed, because `create` runs in the background.
+# lib/post-start-status.
 #
 # `drop` needs no opt-in. The global pre-remove hook calls it for every
 # worktree, and it does nothing unless `names` ran.

@@ -20,15 +20,16 @@ records="$git_dir/wt-post-start"
 [ -d "$records" ] || exit 0
 
 # Nine minutes covers a fresh deps fetch and a seed. A step still running
-# then is stuck, not slow. Tests shorten it.
+# then is stuck, not slow. Tests set POST_START_WAIT_SECONDS to
+# shorten the limit.
 limit="${POST_START_WAIT_SECONDS:-540}"
 minutes=$(((limit + 59) / 60))
-# The Bash tool stops a command after two minutes unless told otherwise, and
-# allows at most ten. The limit plus a minute stays inside that.
+# The Bash tool defaults to two minutes and allows at most ten.
 timeout_ms=$(((limit + 60) * 1000))
 
-# One `<hook> <state> [exit status]` line per record. A record that waited
-# past the limit gets a state of its own, so nothing waits on it:
+# One `<hook> <state> <detail>` line per record. The detail is an exit status
+# for `failed`, and otherwise a time or nothing. A step past the limit gets
+# its own state, so nothing waits on it:
 #   unstarted  `pending`, but post-start never followed, such as after a
 #              later pre-start hook failed.
 #   stopped    `running`, but a SIGKILL or a crash skipped the exit trap. An
@@ -73,7 +74,7 @@ report_ended() {
       printf 'Worktree setup failed: %s post-start exited %s.\n' "$1" "$3"
       ;;
     stopped)
-      printf 'Worktree setup stopped: %s post-start has no outcome after %s minutes.\n' "$1" "$minutes"
+      printf 'Worktree setup stopped: %s post-start recorded no outcome.\n' "$1"
       ;;
     unstarted)
       printf 'Worktree setup never ran: %s post-start did not start after pre-start.\n' "$1"
@@ -103,7 +104,7 @@ report() {
 
 wait_for_steps() {
   local deadline=$((SECONDS + limit)) current name state detail status=0
-  # Captured, so the loop matches a whole list, not a pipe cut off early.
+  # Captured, not piped into `grep -q`, for the reason hooks/herdr gives.
   current="$(states)"
   while grep -qE '^[^ ]+ (pending|running) ' <<<"$current" && [ "$SECONDS" -lt "$deadline" ]; do
     sleep 1

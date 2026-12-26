@@ -6,7 +6,8 @@
 # The build exists so that a change made in Claude Code's UI is never
 # overwritten. A regression there loses that change without a word, so each
 # outcome gets a case here rather than a one-time manual check. It also checks
-# that every hook the build registers resolves to a linked script.
+# that every hook the build registers resolves to a linked script, and that the
+# worktrunk hooks can reach the helper they source.
 
 set -euo pipefail
 
@@ -50,8 +51,7 @@ if command -v wt >/dev/null; then
 fi
 
 # A hook command that names a missing file fails on every event it is
-# registered for, such as each WebFetch or each session start. So check that
-# each one resolves to an executable after the link.
+# registered for.
 for event in PreToolUse SessionStart; do
   # $event is a jq variable, so the single quotes are right.
   # shellcheck disable=SC2016
