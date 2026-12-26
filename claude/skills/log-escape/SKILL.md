@@ -47,7 +47,7 @@ Each result carries the pattern's `verdict`:
 
 - **`logged`**: nothing to do.
 - **`propose`**: the pattern has recurred enough to need a check.
-- **`check-failed`**: the pattern escaped again although it has a check. Read that check, and propose a better one. When the check had not shipped before the pull request opened, say so instead, because it had no chance to run.
+- **`check-failed`**: the pattern escaped again although it has a check. Read that check, and propose a better one. When it was never built, say so, and build it as described below. When it shipped after the pull request opened, say so instead, because it had no chance to run.
 
 For `propose` and `check-failed`, read the links in `escapes`. Then propose the first of these that would have caught them:
 
@@ -64,7 +64,7 @@ Record the answer as soon as it comes, so that no other session asks again:
 ~/.claude/skills/log-escape/scripts/escape_log.py decline swallowed-failure "too noisy to flag"
 ```
 
-After a yes, build the check. When it belongs in another repo, open an issue there instead. In a public repo, describe the mistake generically, and leave out private repo names, links, and summaries. Then run `check` again with the link to the pull request or issue added to its text.
+After a yes, build the check. When it belongs in another repo, open an issue there instead. In a public repo, describe the mistake generically, and leave out private repo names, links, and summaries. When you can do neither, tell the user that the check is recorded but not built.
 
 A declined pattern stays quiet until it has recurred enough to be proposed again.
 

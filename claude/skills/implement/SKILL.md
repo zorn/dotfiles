@@ -93,7 +93,7 @@ It emits one line per new inline review comment, review summary, or PR comment, 
 
 **Evaluate every comment before acting on it. Copilot is a reviewer, not an authority** — it does not know this repo's conventions and has been confidently wrong about them. Declining a comment is a legitimate outcome; ignoring one is not.
 
-Then run steps 1 and 2 of `log-escape` on every comment you confirmed as a real problem. They decide which ones the step 4 reviews could have caught, and log those. Do this before you reply, because a resumed session skips a thread that already has your reply. When logging fails, reply anyway, and put the error in the step 7 report.
+Then run steps 1 and 2 of `log-escape` on every comment you confirmed as a real problem. They decide which ones the step 4 reviews could have caught, and log those. Do this before you reply, because a resumed session skips a thread that already has your reply. When logging fails, reply anyway. Put the error and the `add` command for each unlogged escape in the step 7 report, so that they can be logged later.
 
 Reply in each thread:
 
@@ -105,7 +105,7 @@ Write the body to a file and pass it with `$(cat …)` — an inline body loses 
 
 A reply is a sentence or two saying what you did or why you did not. "Fixed in `<sha>`" is complete; so is a declined finding with its reason. An unanswered thread reads as one you missed.
 
-Once every thread has a reply, act on the logged verdicts as step 3 of `log-escape` says.
+Once every thread has a reply, run `~/.claude/skills/log-escape/scripts/escape_log.py patterns --repo <owner/name>`, and act on each `propose` or `check-failed` as step 3 of `log-escape` says. Read the verdicts again here, because another session may have settled one, or an earlier session may have ended before it asked.
 
 ## 7. Done
 
