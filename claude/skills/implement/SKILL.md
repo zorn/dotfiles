@@ -28,7 +28,7 @@ In a linked worktree, the global Worktrees rule governs this step. Check the bra
 - **The PR has merged or closed:** stop, and hand over `wt herdr` as that rule says.
 - **The branch names a different issue from the one you were given:** stop and hand over `wt herdr` the same way. Each issue gets its own worktree.
 - **No PR yet:** work on the current branch, and skip the commands below.
-- **The PR for this issue is still open:** work on the current branch. When the tree is clean and `HEAD` equals the PR's head commit (`gh pr view --json headRefOid`), the build is done and the worktree is back for review, so go straight to step 6. When the unpushed commits only answer review comments on the PR, go to step 6 and finish there: run the check command, push, and reply. Otherwise local work has not reached the PR yet, so continue from step 3, and it goes through review and push like any other round.
+- **The PR for this issue is still open:** work on the current branch. When the tree is clean and `HEAD` equals the PR's head commit (`gh pr view --json headRefOid`), the build is done and the worktree is back for review, so go straight to step 6. When the local work only fixes review comments on the PR, committed or not, follow step 6 as written, and count that work as its fixes. Otherwise local work has not reached the PR yet, so continue from step 3, and it goes through review and push like any other round.
 
 In the primary checkout, branch off updated `main`:
 
@@ -53,13 +53,18 @@ Before you commit the build, and again before you commit each round of fixes, se
 
 Commit the build first, and check that `git status` is clean: both reviews read only commits.
 
-Then start the repo's own check command, such as `mix precommit`, with `run_in_background`, so that it runs beside the first review. Run it exactly as the repo defines it. A retyped or split copy can drift from what CI runs, and a pipe to `tail` hides a failure. When the repo has no such command, run the checks its CI workflows run. Wait for the run to finish before you edit a file or start another run: a formatter in it can overwrite an edit made meanwhile.
+Note the branch's `HEAD` SHA as the **review point**. Every later commit in this step is a fix, and the re-review below covers them as one range.
+
+Then start the **check gate** beside the first review. The gate is the repo's own check command, such as `mix precommit`, passing on the commit you are about to push:
+
+- **Run the command exactly as the repo defines it,** with `run_in_background`. A retyped or split copy can drift from what CI runs, and a pipe to `tail` hides a failure. When the repo has no such command, run the checks its CI workflows run.
+- **Do not edit files while it runs.** A formatter in it can overwrite the edit.
+- **When it rewrites files, commit them and run it again.**
+- **When it fails, find the cause first.** Fix and commit what this branch broke, and run it again. When the cause is elsewhere, such as a stopped database or a failure that `main` has too, stop and tell the user.
 
 Run `git fetch origin main`, then run `diff-review` against `origin/main`. A worktree's local `main` goes stale, and a stale base puts other pull requests' commits in the diff. Reviewing here rather than after pushing is the whole point of the ordering — the diff is still cheap to change.
 
-When the first review and the check run have both finished, settle the run first: commit what its formatter rewrote, and fix and commit any failure. The next review then reads those commits.
-
-Before you apply anything from either review, note the branch's `HEAD` SHA as the **review point**. Commit each review's fixes before the next review runs. Then the fixes form a commit range that the re-review below can target.
+Settle the check run before you apply the review's findings. Commit each review's fixes before the next review runs.
 
 Apply what it recommends. Findings arrive as a numbered decision list, and that skill's contract governs how the user's reply is read.
 
@@ -67,13 +72,13 @@ Once those changes are applied, run `code-review` yourself through the Skill too
 
 Pass `high origin/main...HEAD`: `high` is the effort level, and the range is the target. Never pass a bare branch name: `high main` reviews main's own code and never sees this branch. Never pass `max` or `ultra` unless the user asks: those levels start many reviewer subagents and cost the most. Leave out `--fix` and `--comment`. Present its findings as a decision list, and apply them the same way as `diff-review`'s.
 
-Then re-review the fixes in a fresh subagent. First scan `git diff <review point>..HEAD` for a write path, as `diff-review` step 7 defines one, because the scan decides the subagent's tasks. Start the subagent with the Agent tool, and have it run `code-review` through the Skill tool with `high <review point>..HEAD` as its target and return the findings unchanged. The range holds only the commits that fixed findings from both reviews. The subagent matters because it has never seen the conversation that wrote those fixes, so it does not share that conversation's framing. A `code-review` called from this session may run inside it. Code written to fix a review finding gets less scrutiny than the original change, and [ADR 0009](https://github.com/zorn/dotfiles/blob/main/docs/adr/0009-re-review-the-fix-commits.md) records the evidence and why this beats a second whole-branch review. Settle its findings the same way as before.
+Then re-review the fixes in a fresh subagent. First scan `git diff <review point>..HEAD` for a write path, as `diff-review` step 7 defines one, because the scan decides the subagent's tasks. Start the subagent with the Agent tool, and have it run `code-review` through the Skill tool with `high <review point>..HEAD` as its target and return the findings unchanged. The range holds only the commits made since the build: fixes for both reviews and for the check gate. The subagent matters because it has never seen the conversation that wrote those fixes, so it does not share that conversation's framing. A `code-review` called from this session may run inside it. Code written to fix a review finding gets less scrutiny than the original change, and [ADR 0009](https://github.com/zorn/dotfiles/blob/main/docs/adr/0009-re-review-the-fix-commits.md) records the evidence and why this beats a second whole-branch review. Settle its findings the same way as before.
 
 When the scan finds a write path, give the same subagent a second task: apply `diff-review`'s Multi-user axis to the range. It reads `~/.claude/skills/diff-review/reference/multi-user-baseline.md` and the Multi-user brief in step 8 of `~/.claude/skills/diff-review/SKILL.md`. It follows that brief with `git diff <review point>..HEAD` as the diff and `git log <review point>..HEAD --oneline` as the commit list. It does not invoke the `diff-review` skill, which would run all six axes. It returns those findings unchanged under their own heading. Present them as `diff-review` step 9 does, including its rule for keeping a race, and settle them like the others. Each later re-review repeats the scan on its own range. A fix often adds a lock or a guard to one path, and races enter there after the pre-PR review has run.
 
-If the re-review led to new fixes, re-review again, from the previous re-review's `HEAD` to the new `HEAD`. Stop after two re-reviews. If the second one still finds something, apply what is settled, tell the user that the cap was reached, and go on to step 5. The fixes for that last pass have had no review, and fixes that keep producing findings need a person's look. Name their commits for the PR body, so the reviewer knows where to look closest. Skip the re-review entirely when neither review led to a change, since the range is empty.
+If the re-review led to new fixes, re-review again, from the previous re-review's `HEAD` to the new `HEAD`. Stop after two re-reviews. If the second one still finds something, apply what is settled, tell the user that the cap was reached, and go on to step 5. The fixes for that last pass have had no review, and fixes that keep producing findings need a person's look. Name their commits for the PR body, so the reviewer knows where to look closest. Skip the re-review entirely when the range is empty or holds only formatter output.
 
-Move to step 5 only after the last review's findings are settled and the check command has passed on the commit you will push. A run that started before the last fix does not count, so run it again. When it rewrites files, as a formatter does, commit them and run it once more. When it fails, commit the fix and re-review that commit as above, under the same cap. A commit that holds only formatter output needs no re-review. If the skill cannot run, say so and stop. Do not proceed as though the pass happened when it did not. Nothing is pushed before this point, so no reviewer and no Copilot pass sees code that these reviews have not.
+Move to step 5 only after the last review's findings are settled and the check gate has passed on the final commit. When the gate needed a fix that no review has read, re-review those fixes as one range once the gate passes. If the cap is already reached, treat them like the fixes of that last pass. If a review skill cannot run, say so and stop. Do not proceed as though the pass happened when it did not. Nothing is pushed before this point, so no reviewer and no Copilot pass sees code that these reviews have not.
 
 Then list the pages the change touches, so the user can check them by hand without asking. Give each one as a full URL on this worktree's dev server port, with the role to sign in as and what to look for. When the change shows on no page, say so in one line.
 
@@ -103,7 +108,7 @@ It emits one line per new inline review comment, review summary, or PR comment, 
 
 Then run steps 1 and 2 of `log-escape` on every comment you confirmed as a real problem. They decide which ones the step 4 reviews could have caught, and log those. Do this before you reply, because a resumed session skips a thread that already has your reply. When logging fails, reply anyway. Put the error and the `add` command for each unlogged escape in the step 7 report, so that they can be logged later.
 
-When you made fixes, commit them, run the check command on that commit, and push once it passes. These fixes do not go back through the step 4 reviews. Then reply in each thread, including the ones you declined:
+When you made fixes, commit them, and push once the step 4 check gate passes. They do not go back through the step 4 reviews. Then reply in each thread, including the ones you declined:
 
 ```
 gh api repos/<owner>/<repo>/pulls/<pr>/comments/<comment-id>/replies -f body="$(cat reply.md)"
