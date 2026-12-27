@@ -73,7 +73,7 @@ The run ends at the list. The user's reply decides which candidates get built. R
 
 All work goes through two stages: implementation (`implement`, `tdd`) and review (`diff-review`). The implementation agent has the most **context pressure**. It is responsible for exploration, writing code, and debugging failures.
 
-The review agent has the least context pressure — it receives a diff, so no exploration is needed.
+The review agent has the least context pressure — it starts from a diff, so it needs little exploration.
 
 So the review agent imposes coding standards, not the implementation agent.
 
