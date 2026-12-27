@@ -183,7 +183,7 @@ If the spec is missing, skip the Spec sub-agent and note this in the final repor
 
 - The full diff command and commit list.
 - The **database baseline from step 6** pasted in full — the sub-agent has no other access to it.
-- The brief: "Report a flat list of findings, nothing else — no preamble, no summary. One finding per entry, each on its own line as `<file>:<line or -> | <claim in one line> | <migration|transaction|performance|retired-value> | <the hunk it turns on, at most two lines>`. Apply each baseline concern where its signal appears in the diff. When a value is removed from an allowed list, read beyond the diff: grep the repo for the retired value and for every reader of the list, such as label lookups, permission predicates, and filters. Every finding is a judgment call, and a documented repo standard overrides the baseline. When the baseline's migration-safety deferral applies, skip that concern, still apply migration reversibility and the retired-value concern, and report the single line `- | migration safety enforced by tooling — skipped | migration | -`. If you find nothing, return only the line `No findings.`"
+- The brief: "Report a flat list of findings, nothing else — no preamble, no summary. One finding per entry, each on its own line as `<file>:<line or -> | <claim in one line> | <migration|transaction|performance|retired-value> | <the hunk it turns on, at most two lines>`. Apply each baseline concern where its signal appears in the diff. When a value is removed from an allowed list, read beyond the diff: grep the repo for the retired value and for every reader of the list, such as label lookups, permission predicates, and filters. Every finding is a judgment call, and a documented repo standard overrides the baseline. When the baseline's migration-safety deferral applies, skip that concern, still apply migration reversibility and the retired-value concern, and report the single line `- | migration safety enforced by tooling — skipped | migration | -`. That line is a status, not a finding. If you find nothing, return the line `No findings.`, after the status line when you report one, and nothing else."
 
 **Multi-user sub-agent prompt** (only when step 7 found a write path) — include:
 
@@ -193,7 +193,7 @@ If the spec is missing, skip the Spec sub-agent and note this in the final repor
 
 ### 9. Present the findings as a decision list
 
-First check that every sub-agent you started returned either finding lines or `No findings.` Any other reply, such as an empty one or an error, means that the axis failed, not that it is clean. Run that sub-agent once more. If it fails again, report the axis as failed in the footer.
+First check that every sub-agent you started returned either finding lines or `No findings.` The Database axis may add its migration-safety status line, which does not count as a finding. Any other reply, such as an empty one or an error, means that the axis failed, not that it is clean. Run that sub-agent once more. If it fails again, report the axis as failed in the footer.
 
 The sub-agents return raw finding lines, not a report. Never pass those through and never expand them back into narrative — a wall of prose findings buries the only thing the user actually has to do, which is decide what gets fixed.
 
