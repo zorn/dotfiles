@@ -28,17 +28,17 @@ The integration branch is the spec issue's own `zorn/issue-<spec>-<slug>`, in it
 - **Only the branch exists:** `git fetch && wt herdr-resume <branch>`.
 - **Neither exists:** `git fetch && wt herdr zorn/issue-<spec>-<slug> --base origin/<default>`, with the repo's default branch filled in.
 
-On the integration branch, the tree must be clean. If it is not, stop and ask the user what to do with the changes. Run `git fetch --prune`, then check the branch's pull request with `gh pr list --head <branch> --state all --json number,state,headRefOid`:
+On the integration branch, the tree must be clean. If it is not, stop and ask the user what to do with the changes. When `.config/wt.toml` calls `hooks/postgres`, run `~/.claude/hooks/post-start-status.sh --wait` with a Bash timeout of 600000 ms, because the setup of a new worktree runs in the background and nothing may change the checkout under it. If it fails, stop and report it. Run `git fetch --prune`, then check the branch's pull request with `gh pr list --head <branch> --state all --json number,state,headRefOid`:
 
 - **Merged:** an earlier run may have ended before its cleanup. Do step 6 below, with one change: the remote branch may be gone, so replace its `git fetch` with `git fetch origin refs/pull/<number>/head`, and compare against `FETCH_HEAD`. Then stop, as the global Worktrees rule says.
 - **Closed:** stop, as the global Worktrees rule says, and list any ticket worktrees that remain.
-- **Open, or none:** **sync** first. When `origin/<branch>` exists and `git merge-base --is-ancestor origin/<branch> HEAD` exits 1, run `git merge origin/<branch>`. This checkout then holds every commit that was pushed from elsewhere. If it conflicts, abort it and stop.
+- **Open, or none:** **sync** first. When `origin/<branch>` exists and `git merge-base --is-ancestor origin/<branch> HEAD` exits 1, run `git merge origin/<branch>`. This checkout then holds every commit that was pushed from elsewhere. If it conflicts, abort it and stop. If it merged anything, refresh, as defined below, and run the typecheck and full suite. Stop and report a failure.
 
 After the sync, an open pull request means that the build is over. When `HEAD` equals the pull request's head commit, do step 6 below, then read `~/.claude/skills/implement/SKILL.md` and follow it from its step 6. Otherwise local work has not reached the pull request, so go to step 5 below. With no pull request, carry on here.
 
-When `.config/wt.toml` calls `hooks/postgres`, run `~/.claude/hooks/post-start-status.sh --wait` with a Bash timeout of 600000 ms, then `mix ecto.migrations`. If either fails, stop and ask the user to fix the database, because every ticket worktree would fail the same way.
+When `.config/wt.toml` calls `hooks/postgres`, run `mix ecto.migrations`. If it fails, stop and ask the user to fix the database, because every ticket worktree would fail the same way.
 
-**Refresh** a worktree after every merge into it: update its dependencies and migrate its databases, the way the project does after a pull. `wt`'s hooks do that only when they create the worktree, so another ticket's new package or migration would otherwise look like a failing test.
+**Refresh** a worktree after every merge into it: update its dependencies and migrate its databases, the way the project does after a pull. `wt`'s hooks do that only when they create the worktree, so another ticket's new package or migration would otherwise look like a failing test. If a migration fails, run it once more. Another agent's migration can collide with it on something the whole server shares, such as a role.
 
 ## 2. Read the task graph
 
@@ -68,17 +68,21 @@ git log --merges --format='%h %s' origin/<default>..HEAD
 
 Do not infer it from the ticket branch being an ancestor of the integration branch. A new ticket branch with no commits passes that test too, and its ticket would be skipped unbuilt.
 
-For each ticket, look for an earlier branch by its prefix, whatever its slug: `git branch --all --list 'zorn/issue-<ticket>-*' 'origin/zorn/issue-<ticket>-*'`. For each branch found, check for a pull request with `gh pr list --head <branch> --state all`. For each worktree on one, check for an agent in the `agents` field from `~/.claude/skills/dispatch/scripts/worktree-status.sh <branch>`, which also finds an agent with no name.
+For each ticket, look for an earlier branch by its prefix, whatever its slug: `git branch --all --list 'zorn/issue-<ticket>-*' 'origin/zorn/issue-<ticket>-*'`.
 
-This step is done when every ticket has its blockers and exactly one state:
+This step is done when every ticket has its blockers and one state, the first that matches:
 
-| State | When |
-| --- | --- |
-| landed | It has landed, as defined above. |
-| closed | Its issue is closed, and it has no merge commit. |
-| taken | Its branch has a pull request or an agent in its worktree, or exists only on origin. The work belongs to `/implement` or `/dispatch`. |
-| continued | It has a local branch, and is none of the above. |
-| unbuilt | None of the above. |
+1. **landed:** it has landed, as defined above.
+2. **closed:** its issue is closed.
+3. **started:** it has a branch, here or on origin.
+4. **unbuilt:** none of the above.
+
+Do not work out whose branch a started ticket has. This skill, `/implement`, and the user all leave the same traces. Collect the evidence for step 3 instead:
+
+- its commits that are not on the integration branch, and whether the local branch and origin differ
+- its pull requests, from `gh pr list --head <branch> --state all`
+- where it is checked out, from `git worktree list`
+- any agent there, from `herdr agent list`: one named `issue-<ticket>`, or one whose `cwd` is inside that checkout
 
 ## 3. Confirm the plan once
 
@@ -86,13 +90,12 @@ This step is done when every ticket has its blockers and exactly one state:
 
 First check the base. An outside blocker can be closed while its code is only on the default branch. Run `git fetch`, and when `git merge-base --is-ancestor origin/<default> HEAD` exits 1, plan to merge `origin/<default>` into the integration branch after "go", and say so.
 
-Show one row per ticket: its number and title, its blockers, its branch, its state, and its proposed seams. When a blocker will create the seam, name it by the behavior it will expose. Name each new branch `zorn/issue-<ticket>-<slug>`, so `/dispatch` sees that the ticket is taken.
+Show one row per ticket: its number and title, its blockers, its branch, its state, and its proposed seams. When a blocker will create the seam, name it by the behavior it will expose. Name each new branch `zorn/issue-<ticket>-<slug>`, so `/dispatch` sees that the ticket is taken. A started ticket keeps its branch.
 
 Below the table, ask about anything that decides whether a ticket is in the plan:
 
 - **A closed ticket:** was its work delivered, and is it in the integration branch? If so, it counts as landed. If not, it leaves the plan. Does the user waive it as a blocker, or do the tickets it blocks leave too?
-- **A taken ticket:** nothing to ask. It leaves the plan, along with every ticket it blocks, and its branch stays untouched. Say that to build it here instead, the user first closes that work and deletes its branch, then runs this skill again.
-- **A continued ticket:** does its branch come from an earlier run of this skill? An interrupted `/implement` run leaves the same trace. If it does not, treat the ticket as taken.
+- **A started ticket:** show its evidence, and ask whether to continue it here or leave it out. Offer to continue only when it has a local branch that holds every commit origin has, it is not checked out in the primary checkout, no agent is there, and it has no open pull request. Otherwise say what stands in the way. A ticket left out leaves the plan, along with every ticket it blocks, unless the user waives it. Never touch its branch, and never suggest deleting it.
 - **A blocker outside the spec that is not closed as completed:** the tickets behind it leave the plan, unless the user waives it.
 
 Say so above the table when the spec does not fit this skill:
@@ -112,7 +115,7 @@ Keep at most three implementers running. Whenever a slot is free and the frontie
 wt switch --create <ticket branch> --base <integration branch> --no-cd --format=json
 ```
 
-For a continued ticket, leave out `--create` and `--base`. The JSON on stdout holds the worktree's `path`, and `wt` prints it even when a hook fails, so check the exit status too. If `wt` asks to approve the repo's hooks, stop and have the user approve them.
+For a started ticket, leave out `--create` and `--base`. The JSON on stdout holds the worktree's `path`, and `wt` prints it even when a hook fails, so check the exit status too. If `wt` asks to approve the repo's hooks, stop and have the user approve them.
 
 When `.config/wt.toml` calls `hooks/postgres`, wait for the databases before you create the next worktree: `cd <path> && ~/.claude/hooks/post-start-status.sh --wait`, with a Bash timeout of 600000 ms. Two setups at once can fail, because a migration that creates a Postgres role changes the whole server, not one database. If setup fails, stop and report it.
 
@@ -122,7 +125,7 @@ When `.config/wt.toml` calls `hooks/postgres`, wait for the databases before you
 >
 > Your worktree is `<path>`, on branch `<ticket branch>`, and it is ready to use. Your shell may start each command in another directory, so begin every Bash command with `cd <path> &&`, and use absolute paths under it in every other tool. Another directory is another agent's branch and databases.
 >
-> `<For a continued ticket:>` An earlier agent started this ticket. Read `git log` and `git status` first. Commit any work worth keeping, then merge `<integration branch>` into your branch before you build, because it holds the tickets yours depends on.
+> `<For a started ticket:>` An earlier agent started this ticket. Read `git log` and `git status` first. Commit any work worth keeping, then merge `<integration branch>` into your branch before you build, because it holds the tickets yours depends on.
 >
 > Call the Skill tool with `tdd` and build the ticket. The user has already confirmed these seams, so do not ask again: `<seams>`. If one turns out to be wrong, stop and report that. Do not choose another.
 >
