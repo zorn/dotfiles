@@ -14,11 +14,11 @@ metadata:
 
 You are the orchestrator. The argument is a spec issue whose tickets `/to-tickets` published. Deliver the whole spec on one **integration branch**, as one pull request.
 
-The tickets are a **task graph**, not a list of steps. A ticket has **landed** when its merge commit is on the integration branch and its own branch, if it still exists, holds no commits past that merge. The **plan** is the set of tickets the user confirms in step 3 for this run to build. The **frontier** is every ticket in the plan that has not started and whose blockers have all landed. This spec's issues stay open until the pull request merges, so an open issue says nothing about whether its ticket has landed. Three kinds of blocker count as landed without a merge commit: an issue outside the spec that is closed as completed, a ticket of this spec that step 3 confirms was delivered earlier, and a blocker that the user waives in step 3.
+The tickets are a **task graph**, not a list of steps. A ticket has **landed** when its merge commit is on the integration branch and its own branch, if it still exists, holds no commits past that merge. The **plan** is the set of tickets the user confirms in step 3 for this run to build. The **frontier** is every ticket in the plan that has not landed, that this run has not yet given to an implementer, and whose blockers have all landed. This spec's issues stay open until the pull request merges, so an open issue says nothing about whether its ticket has landed. Three kinds of blocker count as landed without a merge commit: an issue outside the spec that is closed as completed, a ticket of this spec that step 3 confirms was delivered earlier, and a blocker that the user waives in step 3.
 
 Subagents do the hands-on work of building tickets, debugging included, each with a fresh context. Talk to them in **context pointers**: issue numbers, paths, and commits, not copies of what those hold.
 
-In every step, a `gh`, `git`, or `wt` command that exits nonzero has failed. Never read its missing output as "none found". Stop and report it, unless the step says what to do.
+In every step, a `gh`, `git`, or `wt` command that exits nonzero has failed. Never read its missing output as "none found". Stop and report it, unless the step says what to do. Quote every branch name and path in a command, because git allows shell characters in a branch name and a path can hold spaces.
 
 ## 1. Stand on the integration branch
 
@@ -28,9 +28,9 @@ The integration branch is the spec issue's own `zorn/issue-<spec>-<slug>`, in it
 - **Only the branch exists:** `git fetch && wt herdr-resume <branch>`.
 - **Neither exists:** `git fetch && wt herdr zorn/issue-<spec>-<slug> --base origin/<default>`, with the repo's default branch filled in.
 
-On the integration branch, the tree must be clean. If it is not, stop and ask the user what to do with the changes. When `.config/wt.toml` calls `hooks/postgres`, run `~/.claude/hooks/post-start-status.sh --wait` with a Bash timeout of 600000 ms, because the setup of a new worktree runs in the background and nothing may change the checkout under it. If it fails, stop and report it. Run `git fetch --prune`, then check the branch's pull request with `gh pr list --head <branch> --state all --json number,state,headRefOid`:
+On the integration branch, the tree must be clean. If it is not, stop and ask the user what to do with the changes. When `.config/wt.toml` calls `hooks/postgres`, run `~/.claude/hooks/post-start-status.sh --wait` with a Bash timeout of 600000 ms, because the setup of a new worktree runs in the background and nothing may change the checkout under it. If it fails, stop and report it. Run `git fetch --prune`, then check the branch's pull request with `gh pr list --head <branch> --state all --json number,state,headRefOid`. An open one decides. A merged or closed one can belong to an earlier branch of the same name, so run `git fetch origin refs/pull/<number>/head`, and count it only when `HEAD` is its `headRefOid` or an ancestor of it. When it is neither, ask the user whether this branch is new work.
 
-- **Merged:** an earlier run may have ended before its cleanup. Do step 6 below, with one change: the remote branch may be gone, so replace its `git fetch` with `git fetch origin refs/pull/<number>/head`, and compare against `FETCH_HEAD`. Then stop, as the global Worktrees rule says.
+- **Merged:** an earlier run may have ended before its cleanup. Do step 6 below, with one change: the remote branch may be gone, so compare against the pull request's `headRefOid` instead of `origin/<integration branch>`. Then stop, as the global Worktrees rule says.
 - **Closed:** stop, as the global Worktrees rule says, and list any ticket worktrees that remain.
 - **Open, or none:** **sync** first. When `origin/<branch>` exists and `git merge-base --is-ancestor origin/<branch> HEAD` exits 1, run `git merge origin/<branch>`. This checkout then holds every commit that was pushed from elsewhere. If it conflicts, abort it and stop. If it merged anything, refresh, as defined below, and run the typecheck and full suite. Stop and report a failure.
 
@@ -82,7 +82,7 @@ Do not work out whose branch a started ticket has. This skill, `/implement`, and
 - its commits that are not on the integration branch, and whether the local branch and origin differ
 - its pull requests, from `gh pr list --head <branch> --state all`
 - where it is checked out, from `git worktree list`
-- any agent there, from `herdr agent list`: one named `issue-<ticket>`, or one whose `cwd` is inside that checkout
+- any agent on it: for a linked worktree, the `agents` field from `~/.claude/skills/dispatch/scripts/worktree-status.sh <branch>`, which matches by Herdr workspace and by directory. The script skips the primary checkout and removed worktrees, so also look in `herdr agent list` for an agent named `issue-<ticket>`
 
 ## 3. Confirm the plan once
 
@@ -95,7 +95,7 @@ Show one row per ticket: its number and title, its blockers, its branch, its sta
 Below the table, ask about anything that decides whether a ticket is in the plan:
 
 - **A closed ticket:** was its work delivered, and is it in the integration branch? If so, it counts as landed. If not, it leaves the plan. Does the user waive it as a blocker, or do the tickets it blocks leave too?
-- **A started ticket:** show its evidence, and ask whether to continue it here or leave it out. Offer to continue only when it has a local branch that holds every commit origin has, it is not checked out in the primary checkout, no agent is there, and it has no open pull request. Otherwise say what stands in the way. A ticket left out leaves the plan, along with every ticket it blocks, unless the user waives it. Never touch its branch, and never suggest deleting it.
+- **A started ticket:** show its evidence, and ask whether to continue it here or leave it out. Offer to continue only when it has a local branch that holds every commit origin has, it is not checked out in the primary checkout, no agent is on it, it has no open pull request, and its name holds only letters, digits, and `._/@+-`. Otherwise say what stands in the way. A ticket left out leaves the plan, along with every ticket it blocks, unless the user waives it. Never touch its branch, and never suggest deleting it.
 - **A blocker outside the spec that is not closed as completed:** the tickets behind it leave the plan, unless the user waives it.
 
 Say so above the table when the spec does not fit this skill:
@@ -103,7 +103,7 @@ Say so above the table when the spec does not fit this skill:
 - **The combined pull request looks too large to review well.** Suggest where to split the spec.
 - **It holds a wide refactor whose batches cannot pass the suite alone.** `/to-tickets` allows those, but every ticket here must pass the suite before it lands. Suggest merging those batches into one ticket.
 
-Wait for "go". Create no branch or worktree before it. The plan is then every ticket the user kept. Merge the default branch now if you said you would, and refresh. Then run the typecheck and full suite, even when nothing was merged, because an earlier run may have stopped on a failure here. If the merge conflicts or the suite fails, stop and report it.
+Wait for "go". Create no branch or worktree before it. The plan is then every ticket the user kept. Merge the default branch now if you said you would. Then refresh, and run the typecheck and full suite. Do both even when nothing was merged, because an earlier run may have stopped before its refresh or on a failure here. If the merge conflicts or the suite fails, stop and report it.
 
 ## 4. Build the frontier
 
@@ -144,7 +144,7 @@ When `.config/wt.toml` calls `hooks/postgres`, wait for the databases before you
    git merge --no-ff -m "Merge ticket #<n>" <ticket branch>
    ```
 
-   Pass `--no-ff` always. The ticket branch contains the integration tip, so git would otherwise fast-forward and leave no merge commit to mark the ticket landed. Keep the ticket's title out of the message, because the shell would run a backtick in it. Then refresh the integration worktree, so the reviews and the user's page checks run against the landed code.
+   Pass `--no-ff` always. The ticket branch contains the integration tip, so git would otherwise fast-forward and leave no merge commit to mark the ticket landed. Keep the ticket's title out of the message, because the shell would run a backtick in it. Then refresh the integration worktree, so the reviews and the user's page checks run against the landed code. If that leaves the tree dirty, stop and report it, because the suite passed without that change.
 
 A landed ticket can open new frontier, so refill the free slots.
 
@@ -165,13 +165,13 @@ Then do step 6 below, and follow `/implement`'s steps 6 and 7.
 
 Do this once the integration branch is pushed. GitHub then holds every commit, and the worktrees do not sit through the wait for review.
 
-Run `git fetch`. From the integration worktree, find the tickets this branch landed with `git log --merges --format=%s HEAD`, which shows each as `Merge ticket #<n>`. Take only the worktrees of those tickets, by their `zorn/issue-<n>-` prefix in `git worktree list`. Any other ticket worktree belongs to someone else, even when the checks below would pass. For each in turn:
+Run `git fetch`. From the integration worktree, find the tickets this branch landed with `git log --merges --format=%s HEAD`, which shows each as `Merge ticket #<n>`. Keep only this spec's tickets, found with step 2's Parent query, because the history can hold an earlier spec's merges. Take only the worktrees of those tickets, by their `zorn/issue-<n>-` prefix in `git worktree list`. Any other ticket worktree belongs to someone else, even when the checks below would pass. For each in turn:
 
 1. Confirm that its work is in the pushed branch: `git merge-base --is-ancestor <ticket branch> origin/<integration branch>` exits 0.
 2. Confirm that its tree is clean: `git -C <path> status --porcelain` succeeds and prints nothing.
 3. Confirm that no agent is using it: every agent in the `agents` field from `~/.claude/skills/dispatch/scripts/worktree-status.sh <ticket branch>` is `idle` or `done`. Removal closes the worktree's Herdr workspace, and any agent in it.
-4. Run `wt remove --foreground <ticket branch>`.
+4. Run `wt remove --foreground --no-delete-branch <ticket branch>`.
 
-Never pass `-D`. `wt` then keeps the branch, which is not in the default branch yet, and `/dispatch` still sees that the ticket is taken. Never pass `-f` either. When a check fails or `wt` refuses, leave that worktree.
+The flag keeps the branch, so `/dispatch` still sees that the ticket is taken. Without it, `wt` deletes a branch that adds nothing to the default branch, such as one with only an empty commit. Never pass `-D` or `-f`. When a check fails or `wt` refuses, leave that worktree.
 
-In the final report, name any worktree left behind with its reason. List the ticket branches too, for the user to delete with `git branch -D` once the pull request merges.
+In the final report, name any worktree left behind with its reason. List the branches that passed check 1 too, for the user to delete with `git branch -D` once the pull request merges. List any other ticket branch apart from those, with its commits that are not in the pull request, because deleting it would lose them.
