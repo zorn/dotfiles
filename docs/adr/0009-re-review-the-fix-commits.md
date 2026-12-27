@@ -1,6 +1,6 @@
 # Re-Review the Fix Commits
 
-> **Extended by [ADR 0011](0011-baselines-on-the-fix-commits.md)** — the re-review also runs `/diff-review`'s miss baseline and Accuracy concern on the fix range.
+> **Extended by [ADR 0011](0011-baselines-on-the-fix-commits.md)** — the re-review also runs `/diff-review`'s miss baseline and its Accuracy and Conflicting instructions concerns on the fix range.
 
 > **Update:** this repo now has the escaped-defect log, as the [`log-escape` skill](../../claude/skills/log-escape/SKILL.md). The text below says that it was not ported.
 
