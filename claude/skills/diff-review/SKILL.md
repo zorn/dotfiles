@@ -70,6 +70,7 @@ Standards also always carries the **miss baseline**: mistakes that kept reaching
 - **Incomplete condition** — a guard, filter, skip, or "only when" rule leaves out a state that can occur. List the states the input can be in, such as missing, empty, closed, already done, and owned by someone else, and name every one that is not handled. → handle it, or say why it cannot occur.
 - **Narrow pattern** — a regex, glob, or text filter misses valid forms of what it looks for. Try it on spaces, quotes, an empty part, percent-encoding, and alternate file names. → widen it, or parse the value instead.
 - **Swallowed failure** — a failed command, request, or lookup reads as an empty or normal answer, as with `|| true`, `2>/dev/null`, a call inside an `if`, or a catch-all error clause. → tell "failed" apart from "found nothing", and stop or report on failure.
+- **Stale read** — a step checks or reads something, such as a file, `HEAD`, a git ref, or a process, and a later step relies on the answer after something else could have changed it. Name what can change it in between: an agent, a person, a background command, or an earlier step that overwrites the same file. → read it again just before use, save the value under a name of its own, or stop the other writer first. Stored rows belong to the Multi-user axis.
 
 Standards also carries the **LiveView state baseline** when the diff changes a LiveView or LiveComponent module. A file counts when any of these hold:
 
