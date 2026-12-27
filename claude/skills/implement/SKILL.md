@@ -49,7 +49,11 @@ Run the project's typecheck and the test file under change as you go; run the fu
 
 ## 4. Review before the PR exists
 
+Before you commit the build, and again before you commit each round of fixes, search the repo for every other place that states what you changed: the old name, value, wording, or rule. Read the whole passage around each match, and correct each one that the change makes false.
+
 Commit the build first, and check that `git status` is clean: both reviews read only commits. Run `git fetch origin main`, then run `diff-review` against `origin/main`. A worktree's local `main` goes stale, and a stale base puts other pull requests' commits in the diff. Reviewing here rather than after pushing is the whole point of the ordering — the diff is still cheap to change.
+
+Once the build is committed, start the repo's own check command, such as `mix precommit`, with `run_in_background`, so that it runs beside the reviews. Run it exactly as the repo defines it. A retyped or split copy can drift from what CI runs, and a pipe to `tail` hides a failure. When the repo has no such command, run the checks its CI workflows run.
 
 Before you apply anything from either review, note the branch's `HEAD` SHA as the **review point**. Commit each review's fixes before the next review runs. Then the fixes form a commit range that the re-review below can target.
 
@@ -65,7 +69,7 @@ When the scan finds a write path, give the same subagent a second task: apply `d
 
 If the re-review led to new fixes, re-review again, from the previous re-review's `HEAD` to the new `HEAD`. Stop after two re-reviews. If the second one still finds something, apply what is settled, tell the user that the cap was reached, and go on to step 5. The fixes for that last pass have had no review, and fixes that keep producing findings need a person's look. Name their commits for the PR body, so the reviewer knows where to look closest. Skip the re-review entirely when neither review led to a change, since the range is empty.
 
-Move to step 5 only after the last review's findings are settled. If the skill cannot run, say so and stop. Do not proceed as though the pass happened when it did not. Nothing is pushed before this point, so no reviewer and no Copilot pass sees code that these reviews have not.
+Move to step 5 only after the last review's findings are settled and the check command has passed on the final commit. A run that started before the last fix does not count, so run it again. When it rewrites files, as a formatter does, commit them and run it once more. If the skill cannot run, say so and stop. Do not proceed as though the pass happened when it did not. Nothing is pushed before this point, so no reviewer and no Copilot pass sees code that these reviews have not.
 
 Then list the pages the change touches, so the user can check them by hand without asking. Give each one as a full URL on this worktree's dev server port, with the role to sign in as and what to look for. When the change shows on no page, say so in one line.
 
@@ -114,5 +118,12 @@ The work is done when every review thread has a reply, the escapes are logged or
 Report which comments you applied, which you declined, and which you logged as escapes. Include any check that `log-escape` proposes. A summary listing only the fixes hides the judgment calls, and those are the ones worth the user's attention.
 
 Say what the change needs beyond merging — a re-link, a reload, a restart, or a doc that now describes it wrongly — or that it needs nothing. The user should not have to ask.
+
+End the report with the **loose ends**, so that the user can close the session without asking what is left:
+
+- **Memories:** save what is worth keeping, under the memory rules you already have, and name each one you saved.
+- **Work noticed but not done:** go back over the session for declined findings that still matter, cases nobody checked, and problems outside the issue's scope. Number each one, and give it a proposed issue title and a one-line reason. Create only the issues the user picks.
+
+When there are none, say so in one line. When the user says that the PR has merged, confirm it with `gh pr view --json state`, then repeat this for whatever is new since the report.
 
 Merging is the user's call. Do not merge.
