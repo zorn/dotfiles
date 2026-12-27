@@ -28,7 +28,7 @@ In a linked worktree, the global Worktrees rule governs this step. Check the bra
 - **The PR has merged or closed:** stop, and hand over `wt herdr` as that rule says.
 - **The branch names a different issue from the one you were given:** stop and hand over `wt herdr` the same way. Each issue gets its own worktree.
 - **No PR yet:** work on the current branch, and skip the commands below.
-- **The PR for this issue is still open:** work on the current branch. When the tree is clean and `HEAD` equals the PR's head commit (`gh pr view --json headRefOid`), the build is done and the worktree is back for review, so go straight to step 6. Otherwise local work has not reached the PR yet, so continue from step 3, and it goes through review and push like any other round.
+- **The PR for this issue is still open:** work on the current branch. When the tree is clean and `HEAD` equals the PR's head commit (`gh pr view --json headRefOid`), the build is done and the worktree is back for review, so go straight to step 6. When the unpushed commits only answer review comments on the PR, go to step 6 and finish there: run the check command, push, and reply. Otherwise local work has not reached the PR yet, so continue from step 3, and it goes through review and push like any other round.
 
 In the primary checkout, branch off updated `main`:
 
@@ -57,6 +57,8 @@ Then start the repo's own check command, such as `mix precommit`, with `run_in_b
 
 Run `git fetch origin main`, then run `diff-review` against `origin/main`. A worktree's local `main` goes stale, and a stale base puts other pull requests' commits in the diff. Reviewing here rather than after pushing is the whole point of the ordering — the diff is still cheap to change.
 
+When the first review and the check run have both finished, settle the run first: commit what its formatter rewrote, and fix and commit any failure. The next review then reads those commits.
+
 Before you apply anything from either review, note the branch's `HEAD` SHA as the **review point**. Commit each review's fixes before the next review runs. Then the fixes form a commit range that the re-review below can target.
 
 Apply what it recommends. Findings arrive as a numbered decision list, and that skill's contract governs how the user's reply is read.
@@ -71,7 +73,7 @@ When the scan finds a write path, give the same subagent a second task: apply `d
 
 If the re-review led to new fixes, re-review again, from the previous re-review's `HEAD` to the new `HEAD`. Stop after two re-reviews. If the second one still finds something, apply what is settled, tell the user that the cap was reached, and go on to step 5. The fixes for that last pass have had no review, and fixes that keep producing findings need a person's look. Name their commits for the PR body, so the reviewer knows where to look closest. Skip the re-review entirely when neither review led to a change, since the range is empty.
 
-Move to step 5 only after the last review's findings are settled and the check command has passed on the commit you will push. A run that started before the last fix does not count, so run it again. When it rewrites files, as a formatter does, commit them and run it once more. This holds for every push, including the fixes in step 6. If the skill cannot run, say so and stop. Do not proceed as though the pass happened when it did not. Nothing is pushed before this point, so no reviewer and no Copilot pass sees code that these reviews have not.
+Move to step 5 only after the last review's findings are settled and the check command has passed on the commit you will push. A run that started before the last fix does not count, so run it again. When it rewrites files, as a formatter does, commit them and run it once more. When it fails, commit the fix and re-review that commit as above, under the same cap. A commit that holds only formatter output needs no re-review. If the skill cannot run, say so and stop. Do not proceed as though the pass happened when it did not. Nothing is pushed before this point, so no reviewer and no Copilot pass sees code that these reviews have not.
 
 Then list the pages the change touches, so the user can check them by hand without asking. Give each one as a full URL on this worktree's dev server port, with the role to sign in as and what to look for. When the change shows on no page, say so in one line.
 
@@ -101,7 +103,7 @@ It emits one line per new inline review comment, review summary, or PR comment, 
 
 Then run steps 1 and 2 of `log-escape` on every comment you confirmed as a real problem. They decide which ones the step 4 reviews could have caught, and log those. Do this before you reply, because a resumed session skips a thread that already has your reply. When logging fails, reply anyway. Put the error and the `add` command for each unlogged escape in the step 7 report, so that they can be logged later.
 
-Commit the fixes, and push them once the check command has passed on that commit, as step 4 says. Then reply in each thread:
+When you made fixes, commit them, run the check command on that commit, and push once it passes. These fixes do not go back through the step 4 reviews. Then reply in each thread, including the ones you declined:
 
 ```
 gh api repos/<owner>/<repo>/pulls/<pr>/comments/<comment-id>/replies -f body="$(cat reply.md)"
