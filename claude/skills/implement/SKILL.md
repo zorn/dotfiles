@@ -51,7 +51,7 @@ Run the project's typecheck and the test file under change as you go; run the fu
 
 Before you commit the build, and again before you commit each round of fixes, search the repo for every other place that states what you changed: the old name, value, wording, or rule. Read the whole passage around each match, and correct each one that the change makes false.
 
-Commit the build first, and check that `git status` is clean: both reviews read only commits.
+Run the repo's formatter, then commit the build, and check that `git status` is clean. The reviews read both the commits and the files around them, and formatting first leaves the check below nothing to rewrite while they read.
 
 Note the branch's `HEAD` SHA as the **review point**. Every later commit in this step is a fix, and the re-review below covers them as one range.
 
