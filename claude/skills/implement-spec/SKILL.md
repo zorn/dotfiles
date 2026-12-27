@@ -14,7 +14,7 @@ metadata:
 
 You are the orchestrator. The argument is a spec issue whose tickets `/to-tickets` published. Deliver the whole spec on one **integration branch**, as one pull request.
 
-The tickets are a **task graph**, not a list of steps. A ticket has **landed** when its merge commit is on the integration branch. The **plan** is the set of tickets the user confirms in step 3 for this run to build. The **frontier** is every ticket in the plan that has not started and whose blockers have all landed. This spec's issues stay open until the pull request merges, so an open issue says nothing about whether its ticket has landed. Two kinds of blocker count as landed without a merge commit: an issue outside the spec that is closed as completed, and a ticket of this spec that step 3 confirms was delivered earlier.
+The tickets are a **task graph**, not a list of steps. A ticket has **landed** when its merge commit is on the integration branch and its own branch, if it still exists, holds no commits past that merge. The **plan** is the set of tickets the user confirms in step 3 for this run to build. The **frontier** is every ticket in the plan that has not started and whose blockers have all landed. This spec's issues stay open until the pull request merges, so an open issue says nothing about whether its ticket has landed. Three kinds of blocker count as landed without a merge commit: an issue outside the spec that is closed as completed, a ticket of this spec that step 3 confirms was delivered earlier, and a blocker that the user waives in step 3.
 
 Subagents do the hands-on work of building tickets, debugging included, each with a fresh context. Talk to them in **context pointers**: issue numbers, paths, and commits, not copies of what those hold.
 
@@ -28,14 +28,15 @@ The integration branch is the spec issue's own `zorn/issue-<spec>-<slug>`, in it
 - **Only the branch exists:** `git fetch && wt herdr-resume <branch>`.
 - **Neither exists:** `git fetch && wt herdr zorn/issue-<spec>-<slug> --base origin/<default>`, with the repo's default branch filled in.
 
-On the integration branch, check its pull request with `gh pr list --head <branch> --state all --json number,state,headRefOid`:
+On the integration branch, the tree must be clean. If it is not, stop and ask the user what to do with the changes. Run `git fetch --prune`, then check the branch's pull request with `gh pr list --head <branch> --state all --json number,state,headRefOid`:
 
-- **None:** carry on with this skill.
 - **Merged:** an earlier run may have ended before its cleanup. Do step 6 below, with one change: the remote branch may be gone, so replace its `git fetch` with `git fetch origin refs/pull/<number>/head`, and compare against `FETCH_HEAD`. Then stop, as the global Worktrees rule says.
 - **Closed:** stop, as the global Worktrees rule says, and list any ticket worktrees that remain.
-- **Open:** the build is over. Read `~/.claude/skills/implement/SKILL.md`. Run `git fetch`. When the tree is clean and `HEAD` equals the pull request's head commit or is an ancestor of it, run `git merge --ff-only origin/<branch>`, do step 6 below, then follow `/implement` from its step 6. Otherwise local work has not reached the pull request, so go to step 5 below.
+- **Open, or none:** **sync** first. When `origin/<branch>` exists and `git merge-base --is-ancestor origin/<branch> HEAD` exits 1, run `git merge origin/<branch>`. This checkout then holds every commit that was pushed from elsewhere. If it conflicts, abort it and stop.
 
-The tree must be clean before you build. When `.config/wt.toml` calls `hooks/postgres`, run `~/.claude/hooks/post-start-status.sh --wait` with a Bash timeout of 600000 ms, then `mix ecto.migrations`. If either fails, stop and ask the user to fix the database, because every ticket worktree would fail the same way.
+After the sync, an open pull request means that the build is over. When `HEAD` equals the pull request's head commit, do step 6 below, then read `~/.claude/skills/implement/SKILL.md` and follow it from its step 6. Otherwise local work has not reached the pull request, so go to step 5 below. With no pull request, carry on here.
+
+When `.config/wt.toml` calls `hooks/postgres`, run `~/.claude/hooks/post-start-status.sh --wait` with a Bash timeout of 600000 ms, then `mix ecto.migrations`. If either fails, stop and ask the user to fix the database, because every ticket worktree would fail the same way.
 
 **Refresh** a worktree after every merge into it: update its dependencies and migrate its databases, the way the project does after a pull. `wt`'s hooks do that only when they create the worktree, so another ticket's new package or migration would otherwise look like a failing test.
 
@@ -62,20 +63,20 @@ Stop and tell the user when there are no tickets, when a ticket's **Blocked by**
 **Find what already exists.** Git holds the state of an interrupted run. A landed ticket has a merge commit titled `Merge ticket #<n>`:
 
 ```
-git log --first-parent --merges --format='%h %s' origin/<default>..HEAD
+git log --merges --format='%h %s' origin/<default>..HEAD
 ```
 
 Do not infer it from the ticket branch being an ancestor of the integration branch. A new ticket branch with no commits passes that test too, and its ticket would be skipped unbuilt.
 
-For each ticket, look for an earlier branch by its prefix, whatever its slug: `git branch --all --list 'zorn/issue-<ticket>-*' 'origin/zorn/issue-<ticket>-*'`. For each branch found, check for a pull request with `gh pr list --head <branch> --state all`, and for a live agent named `issue-<ticket>` with `herdr agent list`.
+For each ticket, look for an earlier branch by its prefix, whatever its slug: `git branch --all --list 'zorn/issue-<ticket>-*' 'origin/zorn/issue-<ticket>-*'`. For each branch found, check for a pull request with `gh pr list --head <branch> --state all`. For each worktree on one, check for an agent in the `agents` field from `~/.claude/skills/dispatch/scripts/worktree-status.sh <branch>`, which also finds an agent with no name.
 
 This step is done when every ticket has its blockers and exactly one state:
 
 | State | When |
 | --- | --- |
-| landed | It has a merge commit, and any branch it still has holds no commits past it. |
+| landed | It has landed, as defined above. |
 | closed | Its issue is closed, and it has no merge commit. |
-| taken | Its branch has a pull request or a live agent, or exists only on origin. The work belongs to `/implement` or `/dispatch`. |
+| taken | Its branch has a pull request or an agent in its worktree, or exists only on origin. The work belongs to `/implement` or `/dispatch`. |
 | continued | It has a local branch, and is none of the above. |
 | unbuilt | None of the above. |
 
@@ -89,17 +90,17 @@ Show one row per ticket: its number and title, its blockers, its branch, its sta
 
 Below the table, ask about anything that decides whether a ticket is in the plan:
 
-- **A closed ticket:** was its work delivered, and is it in the integration branch? If so, it counts as landed. If not, is it dropped, and what happens to the tickets it blocks?
-- **A taken ticket:** who builds it? Do not touch its branch until the user says. When someone else does, it leaves the plan, along with every ticket it blocks.
-- **A continued ticket:** does its branch come from an earlier run of this skill? An interrupted `/implement` run leaves the same trace.
-- **A blocker outside the spec that is not closed as completed:** the tickets behind it cannot start, so they leave the plan.
+- **A closed ticket:** was its work delivered, and is it in the integration branch? If so, it counts as landed. If not, it leaves the plan. Does the user waive it as a blocker, or do the tickets it blocks leave too?
+- **A taken ticket:** nothing to ask. It leaves the plan, along with every ticket it blocks, and its branch stays untouched. Say that to build it here instead, the user first closes that work and deletes its branch, then runs this skill again.
+- **A continued ticket:** does its branch come from an earlier run of this skill? An interrupted `/implement` run leaves the same trace. If it does not, treat the ticket as taken.
+- **A blocker outside the spec that is not closed as completed:** the tickets behind it leave the plan, unless the user waives it.
 
 Say so above the table when the spec does not fit this skill:
 
 - **The combined pull request looks too large to review well.** Suggest where to split the spec.
 - **It holds a wide refactor whose batches cannot pass the suite alone.** `/to-tickets` allows those, but every ticket here must pass the suite before it lands. Suggest merging those batches into one ticket.
 
-Wait for "go". Create no branch or worktree before it. The plan is then every ticket the user kept. Merge the default branch now if you said you would, refresh, and run the typecheck and full suite. If the merge conflicts or the suite fails, stop and report it.
+Wait for "go". Create no branch or worktree before it. The plan is then every ticket the user kept. Merge the default branch now if you said you would, and refresh. Then run the typecheck and full suite, even when nothing was merged, because an earlier run may have stopped on a failure here. If the merge conflicts or the suite fails, stop and report it.
 
 ## 4. Build the frontier
 
@@ -125,14 +126,14 @@ When `.config/wt.toml` calls `hooks/postgres`, wait for the databases before you
 >
 > Call the Skill tool with `tdd` and build the ticket. The user has already confirmed these seams, so do not ask again: `<seams>`. If one turns out to be wrong, stop and report that. Do not choose another.
 >
-> Commit as you go. When the ticket is built, merge `<integration branch>` into your branch and resolve any conflict. After any merge, update dependencies and migrate the databases, the way the project does after a pull. Then run the project's typecheck and full test suite. Commit everything. If the ticket turns out to need no change, make one empty commit that says why. Do not push, open a pull request, or edit an issue.
+> Commit as you go. When the ticket is built, merge `<integration branch>` into your branch and resolve any conflict. After any merge, update dependencies and migrate the databases, the way the project does after a pull. If a migration fails, run it once more, because another agent's migration can collide with it on something the whole server shares, such as a role. Then run the project's typecheck and full test suite. Commit everything. If the ticket turns out to need no change, make one empty commit that says why. Do not push, open a pull request, or edit an issue.
 >
 > Report in a few lines: `done` with your `HEAD` SHA, or `stuck` with what you need. Add only what a later ticket must know and cannot read from the commits.
 
 **Land each ticket as its implementer reports `done`,** one at a time. The integration branch only ever receives a tree that has passed the suite:
 
 1. **Check the work.** `git -C <path> status --porcelain` succeeds and prints nothing, and `git log <integration branch>..<ticket branch>` lists commits. If not, send the implementer back once to finish. If that fails too, the ticket is stuck.
-2. **Bring it up to date.** When `git merge-base --is-ancestor <integration branch> <ticket branch>` exits 1, another ticket has landed since the implementer tested. In the ticket's worktree, merge the integration branch into the ticket branch, refresh, then run the typecheck and full suite there.
+2. **Bring it up to date.** When `git merge-base --is-ancestor <integration branch> <ticket branch>` exits 1, another ticket has landed since the implementer tested. In the ticket's worktree, merge the integration branch into the ticket branch, refresh, then run the typecheck and full suite there. When they pass, check that the tree is still clean. A refresh can rewrite a tracked file, such as a lockfile. Commit that change to the ticket branch, because the suite passed with it.
 3. **Hand trouble to a merger.** On a conflict, run `git merge --abort`. On a conflict or a failure, start a fresh **merger subagent** in the ticket's worktree, with the brief's worktree, merge, and commit rules. Name the ticket and every ticket that landed since the branches split. It merges the integration branch, fixes the conflict or failure, passes the typecheck and suite, and commits. Land nothing else until it reports. Then repeat checks 1 and 2 on its work.
 4. **Merge,** in the integration worktree:
 
@@ -161,7 +162,7 @@ Then do step 6 below, and follow `/implement`'s steps 6 and 7.
 
 Do this once the integration branch is pushed. GitHub then holds every commit, and the worktrees do not sit through the wait for review.
 
-Run `git fetch`. From the integration worktree, take each ticket worktree in `git worktree list` in turn:
+Run `git fetch`. From the integration worktree, find the tickets this branch landed with `git log --merges --format=%s HEAD`, which shows each as `Merge ticket #<n>`. Take only the worktrees of those tickets, by their `zorn/issue-<n>-` prefix in `git worktree list`. Any other ticket worktree belongs to someone else, even when the checks below would pass. For each in turn:
 
 1. Confirm that its work is in the pushed branch: `git merge-base --is-ancestor <ticket branch> origin/<integration branch>` exits 0.
 2. Confirm that its tree is clean: `git -C <path> status --porcelain` succeeds and prints nothing.
