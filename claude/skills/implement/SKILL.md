@@ -55,7 +55,7 @@ Commit the build first, and check that `git status` is clean: both reviews read 
 
 Note the branch's `HEAD` SHA as the **review point**. Every later commit in this step is a fix, and the re-review below covers them as one range.
 
-Then start the **check gate** beside the first review. The gate is the repo's own check command, such as `mix precommit`, passing on the commit you are about to push:
+Then start the **check gate** beside the first review. The gate is the repo's own check command, such as `mix precommit`, passing on the commit you are about to push. A pass counts only for the commit it ran on, so run it again after any later commit:
 
 - **Run the command exactly as the repo defines it,** with `run_in_background`. A retyped or split copy can drift from what CI runs, and a pipe to `tail` hides a failure. When the repo has no such command, run the checks its CI workflows run.
 - **Do not edit files while it runs.** A formatter in it can overwrite the edit.
@@ -64,7 +64,7 @@ Then start the **check gate** beside the first review. The gate is the repo's ow
 
 Run `git fetch origin main`, then run `diff-review` against `origin/main`. A worktree's local `main` goes stale, and a stale base puts other pull requests' commits in the diff. Reviewing here rather than after pushing is the whole point of the ordering — the diff is still cheap to change.
 
-Settle the check run before you apply the review's findings. Commit each review's fixes before the next review runs.
+Commit nothing until the review has returned too, so that every axis reads the same code. Then settle the check run before you apply the review's findings. Commit each review's fixes before the next review runs.
 
 Apply what it recommends. Findings arrive as a numbered decision list, and that skill's contract governs how the user's reply is read.
 
@@ -108,7 +108,7 @@ It emits one line per new inline review comment, review summary, or PR comment, 
 
 Then run steps 1 and 2 of `log-escape` on every comment you confirmed as a real problem. They decide which ones the step 4 reviews could have caught, and log those. Do this before you reply, because a resumed session skips a thread that already has your reply. When logging fails, reply anyway. Put the error and the `add` command for each unlogged escape in the step 7 report, so that they can be logged later.
 
-When you made fixes, commit them, and push once the step 4 check gate passes. They do not go back through the step 4 reviews. Then reply in each thread, including the ones you declined:
+When you made fixes, commit them, and push once the step 4 check gate passes. Neither these fixes nor any that the gate needs here go back through the step 4 reviews. Then reply in each thread, including the ones you declined:
 
 ```
 gh api repos/<owner>/<repo>/pulls/<pr>/comments/<comment-id>/replies -f body="$(cat reply.md)"
